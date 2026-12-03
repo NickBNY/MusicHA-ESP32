@@ -21,13 +21,14 @@
 #define DEFAULT_WIFI_PASSWORD ""
 
 // Firmware version
-#define FIRMWARE_VERSION "2.5.0"
+#define FIRMWARE_VERSION "2.4.1"
 // Where update checks and downloads come from ("owner/repo"). This fork follows
 // its own releases, so automatic installs are allowed. To follow a different
 // repository, set it in the env build_flags (or a local override):
 // -DGITHUB_REPO=\"owner/repo\"
+#include "auto_update.h"   // AUTOUPDATE_DEFAULT_REPO, the default for GITHUB_REPO
 #ifndef GITHUB_REPO
-#define GITHUB_REPO "NickBNY/MusicHA-ESP32"
+#define GITHUB_REPO AUTOUPDATE_DEFAULT_REPO
 #endif
 // 1 = also accept AUTOMATIC installs from the upstream project (OpenSurface/
 // SonosESP, only relevant if GITHUB_REPO is pointed back at it). Off by default:
@@ -39,7 +40,7 @@
 #define GITHUB_API_URL "https://api.github.com/repos/" GITHUB_REPO "/releases/latest"
 #include "auto_update.h"
 static constexpr bool kAutoInstallSourceOk =
-    !auto_update::sourceIsUpstream(GITHUB_REPO) || AUTOUPDATE_ALLOW_UPSTREAM;
+    auto_update::sourceAllowedForAutoInstall(GITHUB_REPO, AUTOUPDATE_ALLOW_UPSTREAM);
 
 // Album art configuration
 //

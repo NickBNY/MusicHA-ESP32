@@ -25,7 +25,7 @@ const SPINS = 3
 
 onMounted(async () => {
   try {
-    const r = await fetch('/SonosESP/stats.json', { cache: 'no-cache' })
+    const r = await fetch('/MusicHA-ESP32/stats.json', { cache: 'no-cache' })
     if (!r.ok) throw new Error(String(r.status))
     stats.value = await r.json()
   } catch {

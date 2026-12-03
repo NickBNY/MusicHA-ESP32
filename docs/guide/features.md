@@ -30,7 +30,7 @@
 - **Browser installer** — flash over USB from Chrome, Edge or Opera, no toolchain to install
 - **Settings survive updates** — Wi-Fi credentials and every preference live in flash and are kept across reboots and firmware upgrades
 - **Restart history** — **Settings → General** lists the last eight restarts and why each happened, so a panel that restarted overnight can say why
-- **Open source** — MIT licensed, [on GitHub](https://github.com/OpenSurface/SonosESP)
+- **Open source** — MIT licensed, [on GitHub](https://github.com/NickBNY/MusicHA-ESP32)
 
 ## Not supported
 

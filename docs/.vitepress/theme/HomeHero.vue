@@ -50,14 +50,14 @@ onMounted(async () => {
         <a :href="withBase('/guide/features')">Features</a>
         <a :href="withBase('/guide/hardware')">Guide</a>
         <a :href="withBase('/TROUBLESHOOTING')">Troubleshooting</a>
-        <a href="https://github.com/OpenSurface/SonosESP/releases" target="_blank" rel="noopener">
+        <a href="https://github.com/NickBNY/MusicHA-ESP32/releases" target="_blank" rel="noopener">
           Releases <span class="ext">&#8599;</span>
         </a>
         <!-- The home page sets navbar:false and custom.css hides .VPNav, so the
              GitHub link VitePress puts in socialLinks never renders here. It is
              the one place people go looking for the source, so this header
              carries its own. -->
-        <a class="gh" href="https://github.com/OpenSurface/SonosESP"
+        <a class="gh" href="https://github.com/NickBNY/MusicHA-ESP32"
            target="_blank" rel="noopener" aria-label="SonosESP on GitHub">
           <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
             <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38

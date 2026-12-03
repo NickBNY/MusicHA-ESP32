@@ -8,15 +8,14 @@ A wall-mount or desktop remote for Sonos speakers: album art, synced lyrics, ful
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![PlatformIO](https://img.shields.io/badge/PlatformIO-Ready-blue.svg)](https://platformio.org/)
-[![GitHub Downloads (all releases)](https://img.shields.io/github/downloads/OpenSurface/SonosESP/total?style=flat-square&logo=github&label=Downloads)](https://github.com/OpenSurface/SonosESP/releases)
-[![GitHub Release](https://img.shields.io/github/v/release/OpenSurface/SonosESP?style=flat-square&logo=github&label=Latest%20Release)](https://github.com/OpenSurface/SonosESP/releases/latest)
-[![GitHub Stars](https://img.shields.io/github/stars/OpenSurface/SonosESP?style=flat-square&logo=github&label=Stars)](https://github.com/OpenSurface/SonosESP/stargazers)
+[![GitHub Downloads (all releases)](https://img.shields.io/github/downloads/NickBNY/MusicHA-ESP32/total?style=flat-square&logo=github&label=Downloads)](https://github.com/NickBNY/MusicHA-ESP32/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/NickBNY/MusicHA-ESP32?style=flat-square&logo=github&label=Latest%20Release)](https://github.com/NickBNY/MusicHA-ESP32/releases/latest)
+[![GitHub Stars](https://img.shields.io/github/stars/NickBNY/MusicHA-ESP32?style=flat-square&logo=github&label=Stars)](https://github.com/NickBNY/MusicHA-ESP32/stargazers)
 
-[![Panels running SonosESP](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpizza.goatcounter.com%2Fcounter%2FTOTAL.json&query=%24.count_unique&style=for-the-badge&color=ff8c00&label=Panels%20running%20SonosESP)](https://opensurface.github.io/SonosESP/)
 
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20the%20project-ff5e5b?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/pizzapasta)
 
-### [Install in your browser — no toolchain required](https://opensurface.github.io/SonosESP/)
+### [Install in your browser — no toolchain required](https://nickbny.github.io/MusicHA-ESP32/)
 
 [Features](#features) · [Music sources](#music-sources) · [Themes](#player-themes) · [Screensaver](#screensaver-themes) · [Hardware](#hardware) · [Install](#installation) · [Setup](#first-time-setup) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Contributing](#contributing)
 
@@ -149,7 +148,7 @@ automatically (`firmware-4inch.bin` / `firmware-7inch.bin`).
 
 ### Web installer (recommended)
 
-1. Open the [web installer](https://opensurface.github.io/SonosESP/)
+1. Open the [web installer](https://nickbny.github.io/MusicHA-ESP32/)
 2. Choose your screen size — 4″ (stable) or 7″ (beta)
 3. Connect the board over USB-C
 4. Select **Install** and pick the serial port
@@ -161,8 +160,8 @@ automatically (`firmware-4inch.bin` / `firmware-7inch.bin`).
 ### Build from source
 
 ```bash
-git clone https://github.com/OpenSurface/SonosESP.git
-cd SonosESP
+git clone https://github.com/NickBNY/MusicHA-ESP32.git
+cd MusicHA-ESP32
 pio run -e esp32_4inch -t upload      # 4" board
 pio run -e esp32_7inch -t upload      # 7" board
 ```
@@ -218,13 +217,13 @@ Release process: [RELEASE.md](RELEASE.md)
 
 Contributions are welcome — please read [CONTRIBUTING.md](.github/CONTRIBUTING.md).
 
-Found a bug, or want a feature? [Open an issue](https://github.com/OpenSurface/SonosESP/issues).
+Found a bug, or want a feature? [Open an issue](https://github.com/NickBNY/MusicHA-ESP32/issues).
 
 ## Community builds
 
 Real SonosESP installs — kitchens, offices, studios, dorm rooms.
 
-**Share yours:** open a [Show off your build](https://github.com/OpenSurface/SonosESP/issues/new?template=showcase.yml) issue with a photo.
+**Share yours:** open a [Show off your build](https://github.com/NickBNY/MusicHA-ESP32/issues/new?template=showcase.yml) issue with a photo.
 
 <!-- showcase-start -->
 
@@ -250,18 +249,18 @@ Real SonosESP installs — kitchens, offices, studios, dorm rooms.
     </td>
   </tr>
   <tr>
-    <td align="center" colspan="2"><em>Want yours featured?</em> <a href="https://github.com/OpenSurface/SonosESP/issues/new?template=showcase.yml">Share a photo</a></td>
+    <td align="center" colspan="2"><em>Want yours featured?</em> <a href="https://github.com/NickBNY/MusicHA-ESP32/issues/new?template=showcase.yml">Share a photo</a></td>
   </tr>
 </table>
 
 <!-- showcase-end -->
 
-More builds and casual sharing in [Show & Tell](https://github.com/OpenSurface/SonosESP/discussions/categories/show-and-tell).
+More builds and casual sharing in [Show & Tell](https://github.com/NickBNY/MusicHA-ESP32/discussions/categories/show-and-tell).
 
 ## Contributors
 
-<a href="https://github.com/OpenSurface/SonosESP/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=OpenSurface/SonosESP" alt="SonosESP contributors" />
+<a href="https://github.com/NickBNY/MusicHA-ESP32/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=NickBNY/MusicHA-ESP32" alt="SonosESP contributors" />
 </a>
 
 - [@BaileyLawson](https://github.com/BaileyLawson)
@@ -292,7 +291,7 @@ MIT — see [LICENSE](LICENSE).
 
 <div align="center">
 
-[Troubleshooting](docs/TROUBLESHOOTING.md) · [Report a bug](https://github.com/OpenSurface/SonosESP/issues) · [Request a feature](https://github.com/OpenSurface/SonosESP/issues) · [Install](https://opensurface.github.io/SonosESP/)
+[Troubleshooting](docs/TROUBLESHOOTING.md) · [Report a bug](https://github.com/NickBNY/MusicHA-ESP32/issues) · [Request a feature](https://github.com/NickBNY/MusicHA-ESP32/issues) · [Install](https://nickbny.github.io/MusicHA-ESP32/)
 
 <sub>Sonos controller · ESP32-P4 touchscreen · DIY Sonos remote · smart home wall panel · LVGL · ESP32 music controller · Sonos display · album art · synced lyrics</sub>
 

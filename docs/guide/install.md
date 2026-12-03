@@ -40,7 +40,7 @@ panels.
 
 Grab `bootloader.bin`, `partitions.bin`, `boot_app0.bin` and the firmware for
 your panel (`firmware-4inch.bin` or `firmware-7inch.bin`) from the
-[latest release](https://github.com/OpenSurface/SonosESP/releases/latest).
+[latest release](https://github.com/NickBNY/MusicHA-ESP32/releases/latest).
 
 ::: warning ESP32-P4 revision 3.x boards need a different set
 GUITION now ship some 4" panels with **ESP32-P4 rev 3.x** silicon under the

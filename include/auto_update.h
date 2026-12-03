@@ -23,6 +23,9 @@
 #include <stdint.h>
 #include <string.h>
 
+// The repository this firmware follows unless a build overrides GITHUB_REPO.
+// include/ui_common.h takes its default from here so the host tests see it.
+#define AUTOUPDATE_DEFAULT_REPO "NickBNY/MusicHA-ESP32"
 namespace auto_update {
 
 // True only when `candidate` is strictly newer than `current` by major.minor.patch.
@@ -68,6 +71,11 @@ constexpr bool sourceIsUpstream(const char* repo) {
     return sameRepo(repo, UPSTREAM_REPO);
 }
 
+// True when an automatic install from `repo` is allowed: any repository except
+// the upstream project, unless the build opted in with `allowUpstream`.
+constexpr bool sourceAllowedForAutoInstall(const char* repo, bool allowUpstream) {
+    return !sourceIsUpstream(repo) || allowUpstream;
+}
 // Why an armed install may not start yet (or ever). Evaluated in this order.
 enum class Gate {
     Allowed,

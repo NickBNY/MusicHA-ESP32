@@ -39,11 +39,36 @@ This firmware checks the releases of `NickBNY/MusicHA-ESP32`
   screen" and nothing is installed.
 
 To follow a different repository, build with `-DGITHUB_REPO=\"owner/repo\"` in
-the `build_flags` of your environment. Pointing a build back at the upstream
-project `OpenSurface/SonosESP` shows its releases and lets you install them by
-hand, but does not install them automatically unless you also build with
+the `build_flags` of your environment. Pointing a build at the upstream project
+`OpenSurface/SonosESP` shows its releases and lets you install them by hand, but
+does not install them automatically unless you also build with
 `-DAUTOUPDATE_ALLOW_UPSTREAM=1`. In that case the Update screen says so under
 the switch.
+
+### Publishing a release so panels pick it up
+
+The current version is 2.4.1 (`FIRMWARE_VERSION` in `include/ui_common.h`).
+A panel offers an update only when the latest release in `NickBNY/MusicHA-ESP32`
+has a strictly higher version, for example 2.4.2 or 2.5.0. A re-published 2.4.1
+or a lower version is never offered.
+
+`.github/workflows/auto-release.yml` builds and publishes the release:
+
+1. Change the version in three places and keep them equal: `version.json`,
+   `FIRMWARE_VERSION` in `include/ui_common.h` and `"version"` in each
+   `web-installer/manifest-*.json`. The workflow stops before publishing if they
+   differ.
+2. Commit and push to `main`. The workflow runs when `version.json` changes on
+   `main`. It needs no secrets other than the built-in `GITHUB_TOKEN`.
+3. It builds the three screen variants and creates the release `v<version>`
+   with `firmware-4inch.bin`, `firmware-4inch-r3.bin` and `firmware-7inch.bin`
+   as assets. It skips the build if that release already exists.
+4. Panels find it on their next daily check, or at **Settings → Firmware
+   Update → Check for Updates**.
+
+If `main` is protected, merge the version change through a pull request. The
+workflow runs after the merge. The workflow declares `contents: write`
+itself, so no repository setting is needed to create the release.
 
 ::: warning Downloads are not certificate checked
 The panel fetches update information and firmware over HTTPS but does not

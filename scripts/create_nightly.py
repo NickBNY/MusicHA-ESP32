@@ -91,7 +91,7 @@ def trigger_workflow(nightly_tag, branch=None):
         print(f"\n[INFO] Monitor progress:")
         print(f"  gh run list --workflow=nightly-release.yml")
         print(f"  gh run watch")
-        print(f"\n[INFO] Or visit: https://github.com/OpenSurface/SonosESP/actions")
+        print(f"\n[INFO] Or visit: https://github.com/NickBNY/MusicHA-ESP32/actions")
 
         return True
     except subprocess.CalledProcessError as e:
@@ -154,7 +154,7 @@ def main():
         print(f"\n[ERROR] GitHub CLI (gh) not found!")
         print(f"[INFO] Install it from: https://cli.github.com/")
         print(f"\n[MANUAL] To create nightly release manually:")
-        print(f"  1. Go to: https://github.com/OpenSurface/SonosESP/actions/workflows/nightly-release.yml")
+        print(f"  1. Go to: https://github.com/NickBNY/MusicHA-ESP32/actions/workflows/nightly-release.yml")
         print(f"  2. Click 'Run workflow'")
         print(f"  3. Enter version tag: {nightly_tag}")
         print(f"     Format: X.Y.Z-nightly.COMMITHASH (7 hex chars)")
@@ -190,7 +190,7 @@ def main():
         print(f"\n[NEXT STEPS]")
         print(f"  1. Wait for GitHub Actions to build (~5 minutes)")
         print(f"  2. Nightly release will appear at:")
-        print(f"     https://github.com/OpenSurface/SonosESP/releases/tag/v{nightly_tag}")
+        print(f"     https://github.com/NickBNY/MusicHA-ESP32/releases/tag/v{nightly_tag}")
         print(f"  3. Test OTA update with 'Nightly' channel selected")
         print(f"\n[NOTE] This is a prerelease and won't appear in Stable channel")
     else:

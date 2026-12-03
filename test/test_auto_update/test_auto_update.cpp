@@ -18,6 +18,11 @@ static_assert(!sourceIsUpstream("OpenSurface/SonosESP2"), "longer string is not 
 static_assert(!sourceIsUpstream("OpenSurface/SonosES"), "prefix is not upstream");
 static_assert(sameRepo("", ""), "empty equals empty");
 
+static_assert(sameRepo(AUTOUPDATE_DEFAULT_REPO, "NickBNY/MusicHA-ESP32"),
+              "default update source is this repository");
+static_assert(!sourceIsUpstream(AUTOUPDATE_DEFAULT_REPO),
+              "default update source is not upstream");
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -51,6 +56,30 @@ void test_upstream_detection(void) {
     TEST_ASSERT_FALSE(sourceIsUpstream("someone/SonosESP"));
     TEST_ASSERT_FALSE(sourceIsUpstream("OpenSurface/SonosESP-fork"));
     TEST_ASSERT_FALSE(sourceIsUpstream(""));
+}
+
+// GITHUB_REPO defaults to AUTOUPDATE_DEFAULT_REPO (include/ui_common.h), so
+// this pins which repository the update check and auto-install follow.
+void test_default_repo_is_this_repo_and_installs_automatically(void) {
+    TEST_ASSERT_EQUAL_STRING("NickBNY/MusicHA-ESP32", AUTOUPDATE_DEFAULT_REPO);
+    TEST_ASSERT_FALSE(sourceIsUpstream(AUTOUPDATE_DEFAULT_REPO));
+    TEST_ASSERT_TRUE(sourceAllowedForAutoInstall(AUTOUPDATE_DEFAULT_REPO, false));
+}
+
+void test_upstream_repo_is_refused_for_auto_install(void) {
+    TEST_ASSERT_FALSE(sourceAllowedForAutoInstall("OpenSurface/SonosESP", false));
+    TEST_ASSERT_TRUE(sourceAllowedForAutoInstall("OpenSurface/SonosESP", true));
+    TEST_ASSERT_TRUE(sourceAllowedForAutoInstall("someone/else", false));
+}
+
+// Installed 2.4.1: only a strictly higher version from the repo is offered.
+void test_installed_2_4_1_offers_only_higher(void) {
+    TEST_ASSERT_FALSE(semverNewer("2.4.1", "2.4.1"));
+    TEST_ASSERT_FALSE(semverNewer("2.4.0", "2.4.1"));
+    TEST_ASSERT_FALSE(semverNewer("2.3.9", "2.4.1"));
+    TEST_ASSERT_TRUE(semverNewer("2.4.2", "2.4.1"));
+    TEST_ASSERT_TRUE(semverNewer("2.5.0", "2.4.1"));
+    TEST_ASSERT_TRUE(semverNewer("3.0.0", "2.4.1"));
 }
 
 // All inputs favourable, so each test below flips exactly one.
@@ -116,6 +145,9 @@ int main(int argc, char** argv) {
     RUN_TEST(test_semver_ignores_nightly_suffix);
     RUN_TEST(test_semver_empty_is_not_newer);
     RUN_TEST(test_upstream_detection);
+    RUN_TEST(test_default_repo_is_this_repo_and_installs_automatically);
+    RUN_TEST(test_upstream_repo_is_refused_for_auto_install);
+    RUN_TEST(test_installed_2_4_1_offers_only_higher);
     RUN_TEST(test_gate_allowed_when_everything_lines_up);
     RUN_TEST(test_gate_each_reason);
     RUN_TEST(test_gate_order);

@@ -57,7 +57,7 @@ const community = [
 ]
 
 const showcaseUrl =
-  'https://github.com/OpenSurface/SonosESP/issues/new?template=showcase.yml'
+  'https://github.com/NickBNY/MusicHA-ESP32/issues/new?template=showcase.yml'
 </script>
 
 <template>
@@ -214,7 +214,7 @@ const showcaseUrl =
         <a :href="withBase('/guide/install')">Install</a>
         <a :href="withBase('/guide/features')">Features</a>
         <a :href="withBase('/TROUBLESHOOTING')">Troubleshooting</a>
-        <a href="https://github.com/OpenSurface/SonosESP" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/NickBNY/MusicHA-ESP32" target="_blank" rel="noopener">GitHub</a>
         <a href="https://ko-fi.com/pizzapasta" target="_blank" rel="noopener">Ko-fi</a>
       </div>
     </div>

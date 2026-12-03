@@ -3,8 +3,8 @@ import { defineConfig } from 'vitepress'
 export default defineConfig({
   title: 'SonosESP',
   description: 'A touchscreen Sonos controller for ESP32-P4',
-  // Repo is served from https://opensurface.github.io/SonosESP/
-  base: '/SonosESP/',
+  // Repo is served from https://nickbny.github.io/MusicHA-ESP32/
+  base: '/MusicHA-ESP32/',
   srcDir: '.',
   cleanUrls: true,
   lastUpdated: true,
@@ -33,17 +33,17 @@ export default defineConfig({
     // relative ones are not resolved by most crawlers.
     ['meta', { property: 'og:type',        content: 'website' }],
     ['meta', { property: 'og:site_name',   content: 'SonosESP' }],
-    ['meta', { property: 'og:url',         content: 'https://opensurface.github.io/SonosESP/' }],
+    ['meta', { property: 'og:url',         content: 'https://nickbny.github.io/MusicHA-ESP32/' }],
     ['meta', { property: 'og:title',       content: 'SonosESP - a touchscreen Sonos controller for ESP32-P4' }],
     ['meta', { property: 'og:description', content: 'Album art, synced lyrics, multi-room control and a weather clock on a 4-inch or 7-inch panel. Free, MIT licensed, and you flash it from your browser.' }],
-    ['meta', { property: 'og:image',       content: 'https://opensurface.github.io/SonosESP/og-card.png' }],
+    ['meta', { property: 'og:image',       content: 'https://nickbny.github.io/MusicHA-ESP32/og-card.png' }],
     ['meta', { property: 'og:image:width',  content: '1200' }],
     ['meta', { property: 'og:image:height', content: '630' }],
     ['meta', { property: 'og:image:alt',   content: 'A wall-mounted touchscreen showing album art, track title and synced lyrics, with playback controls below.' }],
     ['meta', { name: 'twitter:card',        content: 'summary_large_image' }],
     ['meta', { name: 'twitter:title',       content: 'SonosESP - a touchscreen Sonos controller for ESP32-P4' }],
     ['meta', { name: 'twitter:description', content: 'Album art, synced lyrics, multi-room control and a weather clock on a 4-inch or 7-inch panel. Free, MIT licensed, and you flash it from your browser.' }],
-    ['meta', { name: 'twitter:image',       content: 'https://opensurface.github.io/SonosESP/og-card.png' }],
+    ['meta', { name: 'twitter:image',       content: 'https://nickbny.github.io/MusicHA-ESP32/og-card.png' }],
   ],
 
   vue: {
@@ -73,7 +73,7 @@ export default defineConfig({
       { text: 'Features', link: '/guide/features' },
       { text: 'Guide', link: '/guide/hardware' },
       { text: 'Troubleshooting', link: '/TROUBLESHOOTING' },
-      { text: 'Releases', link: 'https://github.com/OpenSurface/SonosESP/releases' },
+      { text: 'Releases', link: 'https://github.com/NickBNY/MusicHA-ESP32/releases' },
     ],
 
     sidebar: [
@@ -104,11 +104,11 @@ export default defineConfig({
     ],
 
     socialLinks: [
-      { icon: 'github', link: 'https://github.com/OpenSurface/SonosESP' }
+      { icon: 'github', link: 'https://github.com/NickBNY/MusicHA-ESP32' }
     ],
 
     editLink: {
-      pattern: 'https://github.com/OpenSurface/SonosESP/edit/main/docs/:path',
+      pattern: 'https://github.com/NickBNY/MusicHA-ESP32/edit/main/docs/:path',
       text: 'Edit this page on GitHub'
     },
 

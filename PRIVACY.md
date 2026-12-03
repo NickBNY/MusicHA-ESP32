@@ -47,7 +47,7 @@ If you would rather it never be compiled in, build with `-DANALYTICS_ENABLED=0`.
 ### Who can see the results
 
 The aggregate numbers are published on the
-[project homepage](https://opensurface.github.io/SonosESP/) — a total, a country
+[project homepage](https://nickbny.github.io/MusicHA-ESP32/) — a total, a country
 breakdown and a firmware-version split. That is the same data you would see; it
 is not shared with anyone else, sold, or used for advertising.
 

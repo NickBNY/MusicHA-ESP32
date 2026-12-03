@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Common problems and how to fix them. If none of this helps, [open an issue](https://github.com/OpenSurface/SonosESP/issues) — and please include the [serial log](#how-to-get-a-serial-log), it usually identifies the cause immediately.
+Common problems and how to fix them. If none of this helps, [open an issue](https://github.com/NickBNY/MusicHA-ESP32/issues) — and please include the [serial log](#how-to-get-a-serial-log), it usually identifies the cause immediately.
 
 **Jump to:** [Computer can't see the device](#the-computer-cant-see-the-device) · [Updates fail](#updates-fail-or-stop-partway) · [Blank screen](#blank-screen-after-an-update) · [Wi-Fi](#wi-fi-wont-connect) · [No speakers](#no-sonos-speakers-found) · [Album art](#album-art-doesnt-appear) · [Lyrics](#lyrics-dont-appear) · [Screen flickers](#the-screen-flickers-during-an-update) · [Restarted on its own](#the-panel-restarted-on-its-own) · [Panel battery](#the-panels-own-battery) · [Full reset](#start-completely-fresh) · [Serial log](#how-to-get-a-serial-log)
 
@@ -63,7 +63,7 @@ From 1.11.0 the device keeps everything it has already written and asks the serv
 
 that is the recovery working — **let it run**. It will try up to 6 times, and each attempt picks up where the last one stopped. Before 1.11.0 every retry restarted from 0 %, which is why an update could fail 20 times in a row at roughly the same place.
 
-**What to do now:** retry from **Settings → Firmware Update**. If it still fails after that, install the latest firmware with the [web installer](https://opensurface.github.io/SonosESP/) instead — that path doesn't use the network at all. Your Wi-Fi and settings are preserved unless you tick the erase option.
+**What to do now:** retry from **Settings → Firmware Update**. If it still fails after that, install the latest firmware with the [web installer](https://nickbny.github.io/MusicHA-ESP32/) instead — that path doesn't use the network at all. Your Wi-Fi and settings are preserved unless you tick the erase option.
 
 **What the messages mean** (visible on screen, and in the serial log):
 
@@ -171,7 +171,7 @@ back by itself — recovery is a cable reinstall of the correct build.
 
 This affected 7″ units updating **from v1.9.0 or earlier**, whose updater could only find one firmware file — the 4″ one. Fixed in v1.10.0+, but the fix only helps once it's on the device, so affected units need one manual reflash.
 
-**Fix:** install over USB with the [web installer](https://opensurface.github.io/SonosESP/) and **pick the correct screen size**. From then on updates choose the right build automatically.
+**Fix:** install over USB with the [web installer](https://nickbny.github.io/MusicHA-ESP32/) and **pick the correct screen size**. From then on updates choose the right build automatically.
 
 ---
 
@@ -315,7 +315,7 @@ With Home Assistant connected and **Debug information** switched on, two extra e
 - **Network supervisor**: the state without the "Network: " prefix, for example `OK` or `Speaker not answering`.
 - **Supervisor repairs**: a counter of repairs the supervisor has run since the panel started, restarts included. It starts again at 0 after a restart.
 
-Both are diagnostic entities and are not listed when Debug information is off. If the counter keeps climbing, [open an issue](https://github.com/OpenSurface/SonosESP/issues) with the **Recent restarts** list and a [serial log](#how-to-get-a-serial-log).
+Both are diagnostic entities and are not listed when Debug information is off. If the counter keeps climbing, [open an issue](https://github.com/NickBNY/MusicHA-ESP32/issues) with the **Recent restarts** list and a [serial log](#how-to-get-a-serial-log).
 
 ---
 
@@ -372,7 +372,7 @@ Since v2.0.6 the panel keeps a record. **Settings → General → Device → Rec
 
 Everything else — **You restarted it**, **Firmware update**, **Powered on**, **USB connected** and the like — is expected. **USB connected** is what opening a serial monitor looks like.
 
-If gold entries keep appearing, [open an issue](https://github.com/OpenSurface/SonosESP/issues) with a photo of the list and, if you can, a serial log from the next boot.
+If gold entries keep appearing, [open an issue](https://github.com/NickBNY/MusicHA-ESP32/issues) with a photo of the list and, if you can, a serial log from the next boot.
 
 ### Crashed, with task `sdio_read` or `sdio_rx_buf`
 
@@ -442,7 +442,7 @@ Two ways to see the charge today:
 
 To wipe all settings (Wi-Fi, speaker choice, theme, clock and display preferences):
 
-1. Open the [web installer](https://opensurface.github.io/SonosESP/)
+1. Open the [web installer](https://nickbny.github.io/MusicHA-ESP32/)
 2. Pick your screen size
 3. Tick the **erase device** option when prompted
 4. After flashing, set up Wi-Fi again from scratch
@@ -467,7 +467,7 @@ Useful lines to look for: `[OTA]`, `[WIFI]`, `[SONOS]`, `[ART]`, `[CLOCK]`, `[RE
 
 ## Still stuck?
 
-[Open an issue](https://github.com/OpenSurface/SonosESP/issues) with:
+[Open an issue](https://github.com/NickBNY/MusicHA-ESP32/issues) with:
 
 - What you were doing and what happened
 - Your screen size (4″ or 7″) and firmware version (**Settings → Update**)
