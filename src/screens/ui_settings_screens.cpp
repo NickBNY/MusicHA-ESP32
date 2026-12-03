@@ -442,6 +442,8 @@ static void buildSourcesList(const String& didl) {
         // ellipsises instead of running off the tile's edge.
         lv_obj_set_width(name, SX(SOURCE_TILE_W - 66));
         lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+        // Deliberately two lines: bounded height so DOT ellipsises the second.
+        lv_obj_set_height(name, 2 * lv_font_get_line_height(&font_text_16));
         lv_obj_align(name, LV_ALIGN_LEFT_MID, SX(40), 0);
 
         lv_obj_add_event_cb(btn, [](lv_event_t* ev) {
@@ -859,6 +861,7 @@ void createBrowseScreen() {
         lv_obj_set_pos(lbl_trail, SX(48), SY(2));
         lv_obj_set_width(lbl_trail, SX(520));
         lv_label_set_long_mode(lbl_trail, LV_LABEL_LONG_DOT);
+        lv_obj_set_height(lbl_trail, lv_font_get_line_height(&font_text_12));
     }
 
     // Title — sits right of the back arrow, and ellipsises rather than running
@@ -871,6 +874,7 @@ void createBrowseScreen() {
     lv_obj_set_pos(lbl_title, SX(48), nested ? SY(18) : SY(4));
     lv_obj_set_width(lbl_title, SX(520));
     lv_label_set_long_mode(lbl_title, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(lbl_title, lv_font_get_line_height(&font_text_24));
 
     // Content list
     lv_obj_t* list = lv_obj_create(content);

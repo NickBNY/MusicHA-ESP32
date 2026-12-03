@@ -181,6 +181,7 @@ void refreshGroupsList() {
         // Cap + ellipsize — the Remove button sits at this row's right edge.
         lv_obj_set_width(lbl, SX(400));
         lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
+        lv_obj_set_height(lbl, lv_font_get_line_height(&font_text_20));
         lv_obj_align(lbl, LV_ALIGN_LEFT_MID, isPlaying ? SX(70) : SX(55), (isPlaying && hasTrack) ? SY(-18) : SY(-8));
 
         // Member count / status subtitle
@@ -402,6 +403,7 @@ void refreshGroupsList() {
                 lv_obj_set_style_text_font(addLbl, &font_text_16, 0);
                 lv_obj_set_width(addLbl, lv_pct(78));
                 lv_label_set_long_mode(addLbl, LV_LABEL_LONG_DOT);
+                lv_obj_set_height(addLbl, lv_font_get_line_height(&font_text_16));
                 lv_obj_align(addLbl, LV_ALIGN_LEFT_MID,
                              SX(60), (leadsGroup || followsOther) ? SY(-9) : 0);
                 // Battery (issue #165), on the name's line so the second line keeps
@@ -424,6 +426,7 @@ void refreshGroupsList() {
                     lv_obj_set_style_text_font(sub2, &font_text_12, 0);
                     lv_obj_set_width(sub2, lv_pct(78));
                     lv_label_set_long_mode(sub2, LV_LABEL_LONG_DOT);
+                    lv_obj_set_height(sub2, lv_font_get_line_height(&font_text_12));
                     lv_obj_align(sub2, LV_ALIGN_LEFT_MID, SX(60), SY(9));
                 }
 

@@ -117,6 +117,7 @@ void createOTAScreen() {
     lv_obj_set_style_text_font(lbl_warn, &font_icon_16, 0);
     lv_obj_set_width(lbl_warn, lv_pct(100));
     lv_label_set_long_mode(lbl_warn, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(lbl_warn, lv_font_get_line_height(&font_icon_16));
     lv_obj_align(lbl_warn, LV_ALIGN_BOTTOM_LEFT, 0, 0);
 
     // ── Release channel, as a labelled row ──────────────────────────────────

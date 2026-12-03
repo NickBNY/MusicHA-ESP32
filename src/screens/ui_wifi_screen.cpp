@@ -168,6 +168,7 @@ void createWiFiScreen() {
     lv_obj_set_style_text_font(lbl_wifi_status, &font_icon_16, 0);
     lv_obj_set_width(lbl_wifi_status, lv_pct(100));
     lv_label_set_long_mode(lbl_wifi_status, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(lbl_wifi_status, lv_font_get_line_height(&font_icon_16));
     lv_obj_align(lbl_wifi_status, LV_ALIGN_LEFT_MID, 0, 0);
 
     // Signal strength, right-aligned in the status card (#196). Built here so
@@ -257,6 +258,7 @@ void createWiFiScreen() {
     lv_obj_set_style_text_color(lbl_pw_ssid, AMB_TEXT, 0);
     lv_obj_set_width(lbl_pw_ssid, SX(138));
     lv_label_set_long_mode(lbl_pw_ssid, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(lbl_pw_ssid, lv_font_get_line_height(&font_text_14));
     lv_obj_align(lbl_pw_ssid, LV_ALIGN_LEFT_MID, SX(42), 0);
 
     // Password textarea

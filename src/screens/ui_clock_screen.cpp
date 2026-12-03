@@ -1425,6 +1425,7 @@ void createClockScreen() {
     lv_label_set_text(clock_wx_fl_lbl, "Feels like  --");
     lv_obj_set_width(clock_wx_fl_lbl, SX(300));
     lv_label_set_long_mode(clock_wx_fl_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(clock_wx_fl_lbl, lv_font_get_line_height(&font_text_16));
     lv_obj_set_style_text_align(clock_wx_fl_lbl, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_style_text_font(clock_wx_fl_lbl, &font_text_16, 0);
     lv_obj_set_style_text_color(clock_wx_fl_lbl, COL_TEXT3, 0);
@@ -1435,6 +1436,7 @@ void createClockScreen() {
     lv_label_set_text(clock_wx_uv_lbl, "UV  --");
     lv_obj_set_width(clock_wx_uv_lbl, SX(300));
     lv_label_set_long_mode(clock_wx_uv_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(clock_wx_uv_lbl, lv_font_get_line_height(&font_text_16));
     lv_obj_set_style_text_align(clock_wx_uv_lbl, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_style_text_font(clock_wx_uv_lbl, &font_text_16, 0);
     lv_obj_set_style_text_color(clock_wx_uv_lbl, COL_TEXT3, 0);
@@ -1445,6 +1447,7 @@ void createClockScreen() {
     lv_label_set_text(clock_wx_rise_t_lbl, "Rise  --:--");
     lv_obj_set_width(clock_wx_rise_t_lbl, SX(300));
     lv_label_set_long_mode(clock_wx_rise_t_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(clock_wx_rise_t_lbl, lv_font_get_line_height(&font_text_14));
     lv_obj_set_style_text_align(clock_wx_rise_t_lbl, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_style_text_font(clock_wx_rise_t_lbl, &font_text_14, 0);
     lv_obj_set_style_text_color(clock_wx_rise_t_lbl, COL_TEXT2, 0);
@@ -1455,6 +1458,7 @@ void createClockScreen() {
     lv_label_set_text(clock_wx_set_t_lbl, "Set   --:--");
     lv_obj_set_width(clock_wx_set_t_lbl, SX(300));
     lv_label_set_long_mode(clock_wx_set_t_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(clock_wx_set_t_lbl, lv_font_get_line_height(&font_text_14));
     lv_obj_set_style_text_align(clock_wx_set_t_lbl, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_style_text_font(clock_wx_set_t_lbl, &font_text_14, 0);
     lv_obj_set_style_text_color(clock_wx_set_t_lbl, COL_TEXT2, 0);

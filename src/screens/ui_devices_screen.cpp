@@ -122,6 +122,7 @@ void refreshDeviceList() {
         // content box left by the 216 rail.
         lv_obj_set_width(lbl, SX(360));
         lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
+        lv_obj_set_height(lbl, lv_font_get_line_height(&font_text_20));
         lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, hasGroup ? SX(55) : SX(45), hasGroup || isPlaying ? SY(4) : SY(8));
 
         // Subtitle: group info or playing status

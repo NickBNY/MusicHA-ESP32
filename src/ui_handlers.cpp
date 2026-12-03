@@ -682,6 +682,7 @@ static void wifiScanFinished(int n) {
         lv_obj_set_style_text_font(ssid_lbl, &font_text_14, 0);
         lv_obj_set_width(ssid_lbl, lv_pct(80));
         lv_label_set_long_mode(ssid_lbl, LV_LABEL_LONG_DOT);
+        lv_obj_set_height(ssid_lbl, lv_font_get_line_height(&font_text_14));
         lv_obj_align(ssid_lbl, LV_ALIGN_LEFT_MID, SX(36), 0);
     }
     WiFi.scanDelete();

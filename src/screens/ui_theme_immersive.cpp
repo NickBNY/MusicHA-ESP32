@@ -682,6 +682,7 @@ void buildImmersivePlayer() {
     lv_label_set_text(lbl_next_title, "");
     lv_obj_set_width(lbl_next_title, SX(200));
     lv_label_set_long_mode(lbl_next_title, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(lbl_next_title, lv_font_get_line_height(&font_text_14));
     lv_obj_set_style_text_font(lbl_next_title, &font_text_14, 0);
     park(lbl_next_title);
 
@@ -689,6 +690,7 @@ void buildImmersivePlayer() {
     lv_label_set_text(lbl_next_artist, "");
     lv_obj_set_width(lbl_next_artist, SX(200));
     lv_label_set_long_mode(lbl_next_artist, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(lbl_next_artist, lv_font_get_line_height(&font_text_12));
     lv_obj_set_style_text_font(lbl_next_artist, &font_text_12, 0);
     park(lbl_next_artist);
 

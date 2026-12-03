@@ -195,6 +195,7 @@ void buildAmberFace(lv_obj_t* parent) {
     lv_obj_set_pos(af_now_title, 0, SY(17));
     lv_obj_set_width(af_now_title, SX(AF_NOW_W));
     lv_label_set_long_mode(af_now_title, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(af_now_title, lv_font_get_line_height(&font_text_14));
 
     // ── Divider ─────────────────────────────────────────────────────────────
     lv_obj_t* div = ambRect(af_root, 1, 480, AMB_LINE_SOFT);
