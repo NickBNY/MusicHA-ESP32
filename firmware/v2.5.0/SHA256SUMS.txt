@@ -1,6 +1,0 @@
-668bbb6557f1dfe1fc1e72c1e5099b129747a76bd4c7fc98473ca8bb559cc691  firmware-4inch.bin
-86cd7feeef5e48e8ccef30f867ff0485e1b20c9b1328fca48d3780d12512a359  firmware-4inch-r3.bin
-18b8c3b939d5b7ec242ccecfb597efa48f7be9e8406a39d61f7bbca26b331d5d  firmware-7inch.bin
-e36c5b2a7a919ab5b144c635b7f0b3ac375a78d2f1fcbd66dad454c186a0217c  factory-esp32_4inch-v2.5.0.bin
-d559bbb7c72b7c40a8d9a90d6a82f9834fc12ce23c2476d144168d1cf4bab46e  factory-esp32_4inch_r3-v2.5.0.bin
-09fe268b1a3a30030b976d739522d959f93cafbd5bc63652e268d29a5cafc4c2  factory-esp32_7inch-v2.5.0.bin
