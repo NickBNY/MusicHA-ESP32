@@ -34,6 +34,8 @@
 #include "ui_sleep_button.h"   // the sleep timer (#173)
 
 // ── Grid constants (design space) ───────────────────────────────────────────
+// Control bar fill: opaque near-black, used only by the bar below.
+#define IM_BAR_HEX     0x0C0C0C
 #define IM_MARGIN      32
 #define IM_RIGHT       768                  // 800 - IM_MARGIN
 #define IM_CONTENT_W   (IM_RIGHT - IM_MARGIN)   // 736
@@ -533,7 +535,7 @@ void buildImmersivePlayer() {
     lv_obj_t* bar = lv_obj_create(panel_right);
     lv_obj_set_size(bar, SX(800), SY(IM_BAR_H));
     lv_obj_set_pos(bar, 0, SY(IM_BAR_Y));
-    lv_obj_set_style_bg_color(bar, lv_color_hex(0x0C0C0C), 0);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(IM_BAR_HEX), 0);
     // Opaque, not 232/255. At 91% the difference is barely visible, but it forced
     // an 800x94 alpha blend against the saturated backdrop on every frame that
     // touched this region — and the transport buttons live inside it. Frame time

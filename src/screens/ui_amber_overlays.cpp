@@ -643,6 +643,8 @@ static void ovBuildSleep(lv_obj_t* parent) {
     }
 }
 
+// Scrim tint: a near-black a shade warmer than AMB_BG, used only here.
+#define AMB_OVERLAY_SCRIM_HEX 0x060605
 // ── Public API ──────────────────────────────────────────────────────────────
 void amberBuildOverlays(lv_obj_t* screen) {
     // The scrim dims the player and swallows taps outside the panels, so tapping
@@ -650,7 +652,7 @@ void amberBuildOverlays(lv_obj_t* screen) {
     ov_scrim = lv_obj_create(screen);
     lv_obj_set_size(ov_scrim, SX(800), SY(480));
     lv_obj_set_pos(ov_scrim, 0, 0);
-    lv_obj_set_style_bg_color(ov_scrim, lv_color_hex(0x060605), 0);
+    lv_obj_set_style_bg_color(ov_scrim, lv_color_hex(AMB_OVERLAY_SCRIM_HEX), 0);
     lv_obj_set_style_bg_opa(ov_scrim, 160, 0);
     lv_obj_set_style_border_width(ov_scrim, 0, 0);
     lv_obj_set_style_radius(ov_scrim, 0, 0);

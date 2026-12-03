@@ -222,41 +222,13 @@ def check_content_overflow(findings):
 
 
 # Sites that already carried the unbounded-DOT defect when the rule was written.
-# They are NOT waived: they are held back from failing CI so the rule can start
-# guarding new code immediately instead of waiting for a 25-file sweep.
-#
-# Clearing them needs a decision per site rather than a blanket edit, which is
-# why they are not simply fixed here. Some of these labels are meant to wrap -
-# the OTA warning and the Wi-Fi status read as sentences - and forcing those to
-# one line would trade an overlap for a truncation. Each needs someone to say
-# "this is a row" or "this is a paragraph", then either ambOneLine() or an
-# explicit LV_LABEL_LONG_WRAP that records the intent.
-#
-# Matched on (file, variable) rather than line number so ordinary edits above
-# them do not silently re-arm the rule.
-UNBOUNDED_DOT_BASELINE = {
-    ('ui_clock_amber.cpp', 'af_now_title'),
-    ('ui_clock_screen.cpp', 'clock_wx_fl_lbl'),
-    ('ui_clock_screen.cpp', 'clock_wx_rise_t_lbl'),
-    ('ui_clock_screen.cpp', 'clock_wx_set_t_lbl'),
-    ('ui_clock_screen.cpp', 'clock_wx_uv_lbl'),
-    ('ui_devices_screen.cpp', 'lbl'),
-    ('ui_groups_screen.cpp', 'addLbl'),
-    ('ui_groups_screen.cpp', 'lbl'),
-    ('ui_groups_screen.cpp', 'sub2'),
-    ('ui_handlers.cpp', 'ssid_lbl'),
-    ('ui_ota_screen.cpp', 'lbl_info'),
-    ('ui_ota_screen.cpp', 'lbl_warn'),
-    ('ui_settings_screens.cpp', 'lbl_title'),
-    ('ui_settings_screens.cpp', 'lbl_trail'),
-    ('ui_settings_screens.cpp', 'name'),
-    ('ui_sidebar.cpp', 'meta'),
-    ('ui_sidebar.cpp', 'title'),
-    ('ui_theme_immersive.cpp', 'lbl_next_artist'),
-    ('ui_theme_immersive.cpp', 'lbl_next_title'),
-    ('ui_wifi_screen.cpp', 'lbl_pw_ssid'),
-    ('ui_wifi_screen.cpp', 'lbl_wifi_status'),
-}
+# The backlog has been cleared, so the set is empty and the rule gates every
+# site. The mechanism stays: add a (file, variable) pair here only as a
+# short-lived waiver for a site that cannot be fixed in the same change. Matched
+# on (file, variable) rather than line number so ordinary edits above a site do
+# not silently re-arm the rule. Listed sites are reported as informational
+# 'unbounded-dot-known' and do not fail CI.
+UNBOUNDED_DOT_BASELINE = set()
 
 
 def check_unbounded_dot(findings):

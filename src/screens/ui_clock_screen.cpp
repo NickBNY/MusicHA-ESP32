@@ -231,12 +231,17 @@ const char* wmoGlyph(int code, bool night) {
 // ============================================================================
 // UV index helpers — WHO colour scale + risk label
 // ============================================================================
+#define UV_HEX_LOW       0x56CB00   // Low       — green
+#define UV_HEX_MODERATE  0xF9C000   // Moderate  — yellow
+#define UV_HEX_HIGH      0xF77800   // High      — orange
+#define UV_HEX_VERY_HIGH 0xEF3636   // Very High — red
+#define UV_HEX_EXTREME   0x9E3FF3   // Extreme   — violet
 static lv_color_t uvColor(int uv) {
-    if (uv <= 2)  return lv_color_hex(0x56CB00);   // Low       — green
-    if (uv <= 5)  return lv_color_hex(0xF9C000);   // Moderate  — yellow
-    if (uv <= 7)  return lv_color_hex(0xF77800);   // High      — orange
-    if (uv <= 10) return lv_color_hex(0xEF3636);   // Very High — red
-    return             lv_color_hex(0x9E3FF3);     // Extreme   — violet
+    if (uv <= 2)  return lv_color_hex(UV_HEX_LOW);
+    if (uv <= 5)  return lv_color_hex(UV_HEX_MODERATE);
+    if (uv <= 7)  return lv_color_hex(UV_HEX_HIGH);
+    if (uv <= 10) return lv_color_hex(UV_HEX_VERY_HIGH);
+    return             lv_color_hex(UV_HEX_EXTREME);
 }
 static const char* uvLabel(int uv) {
     if (uv <= 2)  return "Low";
