@@ -1,0 +1,53 @@
+.pio
+.claude/
+.vscode/.browse.c_cpp.db*
+.vscode/c_cpp_properties.json
+.vscode/launch.json
+.vscode/ipch
+
+# Private files (DO NOT COMMIT)
+INSTRUCTIONS.md
+OTA_FEATURE_SUMMARY.md
+RELEASE_INSTRUCTIONS.md
+CODE_REVIEW_ACTION_PLAN.md
+FLOWS.md
+# Private planning docs — untracked but were NOT ignored, so any `git add -A`
+# would have published them.
+AUDIT_FINDINGS.md
+AUDIT_2026_09.md
+AUDIT_2026_09_27.md
+SOURCES_PLAN.md
+UPNP_DEPRECATION.md
+V2_0_3_PLAN.md
+
+# Same trap, still open until now: CONTRIBUTING.md used to point contributors at
+# "memory/MEMORY.md", and a directory of that name holds private session notes.
+# Nothing stopped one being committed from the project root.
+memory/
+
+# Node.js (font generation tooling — @mdi/font + lv_font_conv)
+node_modules/
+
+# Build artifacts
+*.bin
+*.elf
+*.map
+
+# Private docs, not build artifacts — they were filed under the heading above,
+# which reads like they are regenerable. They are not; they exist only locally.
+WORKFLOW.md
+ARCHITECTURE.md
+
+# VitePress
+docs/.vitepress/dist/
+docs/.vitepress/cache/
+docs/public/*.bin
+docs/public/manifest*.json
+
+# Python bytecode from the build/release scripts
+__pycache__/
+
+# Design-canvas handoff bundles. Local reference for rebuilding a page: the
+# .dc.html prototypes plus the vendored runtime that renders them. Not project
+# source - the design lives in the components it was rebuilt into.
+design_handoff_*/
