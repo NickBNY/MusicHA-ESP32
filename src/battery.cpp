@@ -12,6 +12,7 @@
 #include "config.h"
 #include "ui_common.h"          // sonos, network_mutex, last_network_end_ms
 #include "ui_network_guard.h"   // sdioPreWait
+#include "net_guard.h"
 #include "sonos_controller.h"
 
 #include <Arduino.h>
@@ -143,7 +144,7 @@ int fetch(const IPAddress& ip, battery::Status& st) {
     if (http.begin(url)) {
         code = http.GET();
         if (code == HTTP_CODE_OK) {
-            String body = http.getString();
+            String body = netBodyBounded(http, NET_BODY_BUDGET_MS, NET_BODY_STALL_MS, NET_BODY_MAX_BYTES);
             battery::parse(body.c_str(), st);
         }
         http.end();

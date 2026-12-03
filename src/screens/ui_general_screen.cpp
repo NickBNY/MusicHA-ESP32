@@ -15,12 +15,32 @@
 #include "amber.h"
 #include "display_driver.h"   // display_set_brightness()
 #include "reboot_log.h"
+#include "net_supervisor.h"
 #include <time.h>
+
+// The lyrics and shelf-clock switches. File scope so the screen-load handler can
+// bring them back in line when "Lyrics on/off" on the player changed the setting.
+static lv_obj_t* sw_lyrics;
+static lv_obj_t* sw_clock;
 
 // Forward declaration (defined in ui_sidebar.cpp)
 lv_obj_t* createSettingsSidebar(lv_obj_t* screen, int activeIdx);
+void addHomeAssistantCard(lv_obj_t* content);   // ui_homeassistant_card.cpp
+void homeAssistantCardRefresh();
 extern bool clock_12h;   // defined with the clock settings; declared here like the sidebar
 
+// ── Network status (net_supervisor.h) ───────────────────────────────────────
+// The supervisor's one-line state, shown in the Device card. Refilled when the
+// screen loads and every 3 s while it is the active screen.
+static lv_obj_t* s_net_status;
+static void refreshNetworkRow() {
+    if (!s_net_status) return;
+    const char* text = netSupervisorStatus();
+    // Gold for anything but "OK", the way the restart list marks what to report.
+    const bool ok = strcmp(text, "Network: OK") == 0;
+    lv_label_set_text(s_net_status, text);
+    lv_obj_set_style_text_color(s_net_status, ok ? AMB_TEXT2 : AMB_ACCENT, 0);
+}
 // ── Recent restarts (reboot_log.h) ──────────────────────────────────────────
 // One row per history slot, built once and filled on every visit. Filled late on
 // purpose: this screen is created during boot, before NTP has synced and before
@@ -106,8 +126,6 @@ void createGeneralScreen() {
         // File-scope so each callback can clear the other's switch. Reassigned
         // every time this screen is built, and the callbacks only ever fire
         // from the live one, so they cannot outlive their widgets.
-        static lv_obj_t* sw_lyrics;
-        static lv_obj_t* sw_clock;
 
         // Guards the cross-clear below. lv_obj_remove_state() should not re-emit
         // VALUE_CHANGED — in LVGL that is raised from the CLICKED path, not from
@@ -291,6 +309,22 @@ void createGeneralScreen() {
             ESP.restart();
         }, LV_EVENT_CLICKED, NULL);
 
+        // ── Network ─────────────────────────────────────────────────────────
+        // What the connectivity supervisor currently thinks of the Wi-Fi and the
+        // speaker, so "it fixed itself" is visible without a serial console.
+        {
+            lv_obj_t* nslot = addSettingRow(card, "Network",
+                                            "State of the Wi-Fi and speaker health check.", true);
+            s_net_status = lv_label_create(nslot);
+            lv_obj_set_style_text_font(s_net_status, &font_text_14, 0);
+            lv_obj_set_style_text_color(s_net_status, AMB_TEXT2, 0);
+            lv_label_set_text(s_net_status, "");
+            // Only does work while this screen is showing; LVGL timers run on mainAppTask.
+            lv_timer_create([](lv_timer_t*) {
+                if (lv_screen_active() != scr_general) return;
+                refreshNetworkRow();
+            }, 3000, NULL);
+        }
         // ── Recent restarts ─────────────────────────────────────────────────
         // Why the panel last went down, newest first. Before this it kept no
         // record at all: a panel restarting four times a day could not say why
@@ -342,6 +376,8 @@ void createGeneralScreen() {
         s_rb_empty = addDescLabel(list, "Nothing recorded yet.");
     }
 
+    addHomeAssistantCard(content);
+
     // ────────────────────────────────────────────────────────────────────────
     // CARD — Anonymous stats   (last on the screen, deliberately)
     //
@@ -374,7 +410,21 @@ void createGeneralScreen() {
     }
 
     // Refilled on every visit - see refreshRebootList().
-    lv_obj_add_event_cb(scr_general, [](lv_event_t*) { refreshRebootList(); },
-                        LV_EVENT_SCREEN_LOAD_START, NULL);
+    lv_obj_add_event_cb(scr_general, [](lv_event_t*) {
+        refreshRebootList();
+        refreshNetworkRow();
+        homeAssistantCardRefresh();
+        // lv_obj_add/remove_state do not raise VALUE_CHANGED, so this cannot loop
+        // back into the switches' own handlers.
+        if (sw_lyrics) {
+            if (lyrics_enabled) lv_obj_add_state(sw_lyrics, LV_STATE_CHECKED);
+            else                lv_obj_remove_state(sw_lyrics, LV_STATE_CHECKED);
+        }
+        if (sw_clock) {
+            if (amber_shelf_clock) lv_obj_add_state(sw_clock, LV_STATE_CHECKED);
+            else                   lv_obj_remove_state(sw_clock, LV_STATE_CHECKED);
+        }
+    }, LV_EVENT_SCREEN_LOAD_START, NULL);
     refreshRebootList();
+    refreshNetworkRow();
 }

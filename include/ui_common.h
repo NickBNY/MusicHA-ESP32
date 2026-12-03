@@ -21,9 +21,25 @@
 #define DEFAULT_WIFI_PASSWORD ""
 
 // Firmware version
-#define FIRMWARE_VERSION "2.3.1"
-#define GITHUB_REPO "OpenSurface/SonosESP"
+#define FIRMWARE_VERSION "2.5.0"
+// Where update checks and downloads come from ("owner/repo"). This fork follows
+// its own releases, so automatic installs are allowed. To follow a different
+// repository, set it in the env build_flags (or a local override):
+// -DGITHUB_REPO=\"owner/repo\"
+#ifndef GITHUB_REPO
+#define GITHUB_REPO "NickBNY/MusicHA-ESP32"
+#endif
+// 1 = also accept AUTOMATIC installs from the upstream project (OpenSurface/
+// SonosESP, only relevant if GITHUB_REPO is pointed back at it). Off by default:
+// an automatic install replaces the whole firmware, so it only runs from a repo
+// the builder chose (see include/auto_update.h and docs/guide/updates.md).
+#ifndef AUTOUPDATE_ALLOW_UPSTREAM
+#define AUTOUPDATE_ALLOW_UPSTREAM 0
+#endif
 #define GITHUB_API_URL "https://api.github.com/repos/" GITHUB_REPO "/releases/latest"
+#include "auto_update.h"
+static constexpr bool kAutoInstallSourceOk =
+    !auto_update::sourceIsUpstream(GITHUB_REPO) || AUTOUPDATE_ALLOW_UPSTREAM;
 
 // Album art configuration
 //
@@ -129,6 +145,7 @@ extern volatile uint32_t night_wake_ms;
 bool nightNow();
 extern int panel_variant;   // PANEL_VARIANT_* — which 7" LCD panel is fitted
 extern bool lyrics_enabled;
+extern bool auto_update_enabled;   // install updates found by the daily check (default on)
 // Amber player theme only: swap the Next-up / lyrics shelf for a clock (#199).
 extern bool amber_shelf_clock;
 // Anonymous install counter (see analytics.h for the full payload). Persisted
@@ -138,6 +155,17 @@ extern bool blur_bg_enabled;
 extern String pending_wifi_ssid;        // issue #85: creds awaiting persistence
 extern String pending_wifi_pass;
 extern volatile bool wifi_creds_need_save;
+// Set while a user Wi-Fi scan or connect runs; checkWiFiReconnect() stands aside.
+extern volatile bool wifi_user_op_in_progress;
+extern volatile uint32_t wifi_op_since;   // millis() | 1 when the flag above was set, 0 when clear
+// One-shot guard healers (each clears a guard whose task never ended). Return true
+// if something was cleared. All are called from mainAppTask by the supervisor.
+bool uiHandlersGuardsHeal(uint32_t now);         // s_scan_busy 150 s, wifi_user_op_in_progress 90 s
+bool deferredDiscoveryGuardsHeal(uint32_t now);  // deferred_discovery_running 180 s
+// Wi-Fi recovery used by the network supervisor (src/main.cpp). mainAppTask only:
+// wifiFullCycle() pumps LVGL for up to ~32 s and never restarts the chip.
+bool wifiFullCycle();        // stop, drain, reconnect with saved credentials; refused during OTA
+void wifiSoftReconnect();    // WiFi.reconnect(), skipped while a user Wi-Fi op runs
 // Written by touchSamplerTask (core 0), read/written by checkAutoDim() on
 // mainAppTask (core 1). volatile so core 1 cannot hold a stale cached value and
 // re-dim the screen under the user's finger immediately after a wake.
@@ -204,6 +232,13 @@ extern bool pending_is_station_logo;
 // SDIO crash defence — network timing globals
 extern SemaphoreHandle_t network_mutex;
 extern volatile unsigned long last_network_end_ms;
+// Health stamps for the connectivity supervisor. Each is one aligned word written
+// by a single task and read without a lock; a stamp is millis() | 1 so 0 means
+// "never". Wrap-safe comparison goes through netsup:: (net_supervisor_logic.h).
+extern volatile uint32_t last_soap_ok_ms;      // sendSOAP got 200 or 500 from the selected speaker
+extern volatile uint32_t poll_heartbeat_ms;    // top of every pass of the polling task
+extern volatile uint32_t art_heartbeat_ms;     // top of every pass of the album art task
+extern volatile uint32_t last_topology_ok_ms;  // applySpeakerTopology refreshed the room list
 extern volatile unsigned long last_https_end_ms;
 extern volatile unsigned long last_queue_fetch_time;
 extern volatile bool          art_download_in_progress;
@@ -296,6 +331,8 @@ void playbackPositionInit(void);
 // Function Declarations - Event Handlers
 // ============================================================================
 void ev_play(lv_event_t *e);
+void ev_album_tap(lv_event_t *e);       // album art tapped while playing: open Favorites
+void ev_lyrics_toggle(lv_event_t *e);   // "Lyrics on/off" button under the artwork
 void ev_prev(lv_event_t *e);
 void ev_next(lv_event_t *e);
 void ev_shuffle(lv_event_t *e);
@@ -317,6 +354,16 @@ void ev_wifi_connect(lv_event_t *e);
 void ev_check_update(lv_event_t *e);
 void ev_install_update(lv_event_t *e);
 void ev_ota_settings(lv_event_t *e);
+
+// Runs work(arg) on a one-shot internal-stack task, then done(arg) on the LVGL task
+// (done may be NULL). work must not call lv_*. False: nothing was started.
+bool uiOffloadStart(const char* name, uint32_t stack, void (*work)(void*), void (*done)(void*), void* arg);
+// Speaker scan (plus group refresh when with_groups) on its own task; done(count)
+// runs on the LVGL task. False if a scan is already running or the task failed.
+bool speakerScanBusy();
+bool speakerScanStart(bool with_groups, void (*done)(int count));
+// True while a Groups > Add/Remove task runs; the scan buttons refuse meanwhile.
+bool groupEditBusy();
 
 // ============================================================================
 // Function Declarations - Utilities

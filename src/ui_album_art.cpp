@@ -12,6 +12,7 @@
 #include "config.h"
 #include "ui_theme.h"
 #include "ui_network_guard.h"
+#include "net_supervisor_logic.h"
 #include "clock_screen.h"   // clock_state - see requestAlbumArt()
 #include <lwip/sockets.h>   // lwip_setsockopt / SO_RCVBUF
 #include <lwip/netdb.h>     // getaddrinfo / freeaddrinfo (for artPreConnectHTTP)
@@ -25,6 +26,7 @@
 
 // ESP32-P4 Hardware JPEG Decoder
 #include "driver/jpeg_decode.h"
+#include "esphome_api.h"
 static jpeg_decoder_handle_t hw_jpeg_decoder = nullptr;
 
 // stb_image full progressive JPEG decoder (defined in stb_jpeg.cpp)
@@ -737,7 +739,7 @@ static DecodeResult decodeToRGB565(uint8_t* buf, size_t len, bool isJPEG, bool i
                                     }
                                 }
                                 if (hw_ret2 == ESP_OK) {
-                                    Serial.printf("[ART] HW decoded: %u bytes\n", out_size);
+                                    Serial.printf("[ART] HW decoded: %u bytes\n", (unsigned)out_size);
                                     decoded_pixels   = (uint16_t*)hw_out_buf;
                                     final_w          = w;
                                     final_h          = h;
@@ -1109,6 +1111,7 @@ void albumArtTask(void* param) {
     static int consecutive_failures = 0;
 
     while (1) {
+        art_heartbeat_ms = millis() | 1;
         // Check if shutdown requested (for OTA update)
         if (art_shutdown_requested) {
             Serial.println("[ART] Shutdown requested");
@@ -1311,6 +1314,7 @@ void albumArtTask(void* param) {
                         continue;
                     }
                     dma_fail_count++;
+                    haNoteArtDmaAbort();   // Home Assistant debug counter, no-op while off
                     size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_DMA);
                     Serial.printf("[ART] DMA too low (%u < %u, largest=%uKB) — abort #%d\n",
                                   (unsigned)dma_snap, (unsigned)ART_MIN_DMA_PRE_BURST,
@@ -1634,6 +1638,7 @@ void albumArtTask(void* param) {
                         // failure path below could not safely increment anything.
                         bool abortedByRequest = false;
                         uint32_t t_dl_start = millis();
+                        uint32_t last_rx_ms = t_dl_start;   // last chunk, for the stall limit
 
                         // Read loop: keep going while connected OR data still buffered.
                         // IMPORTANT: check bytesRead < alloc_len FIRST (short-circuit).
@@ -1652,6 +1657,19 @@ void albumArtTask(void* param) {
                                 Serial.printf("[ART] DMA critical during read (%u < %u) — aborting\n",
                                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
                                     (unsigned)ART_DMA_MID_READ_MIN);
+                                readSuccess = false;
+                                break;
+                            }
+                            // Wall-clock and no-data limits. http.setTimeout() only bounds one
+                            // readBytes(), so a peer that goes quiet (or dribbles) would hold
+                            // network_mutex indefinitely; ART_DOWNLOAD_TIMEOUT_MS was never
+                            // applied here. Leaves through the readSuccess=false path below,
+                            // which releases the mutex and counts a failure.
+                            if (netsup::overBudget(millis(), t_dl_start, ART_READ_BUDGET_MS) ||
+                                netsup::stalled(millis(), last_rx_ms, ART_READ_STALL_MS)) {
+                                Serial.printf("[ART] Read gave up at %u/%d bytes (budget %ums, stall %ums)\n",
+                                    (unsigned)bytesRead, len,
+                                    (unsigned)ART_READ_BUDGET_MS, (unsigned)ART_READ_STALL_MS);
                                 readSuccess = false;
                                 break;
                             }
@@ -1688,6 +1706,7 @@ void albumArtTask(void* param) {
                             }
 
                             bytesRead += actualRead;
+                            last_rx_ms = millis();
                             // Log every ~80KB (20 chunks × 4KB)
                             if (chunkSize > 0 && (bytesRead / chunkSize) % 20 == 1 && bytesRead < (size_t)(len > 0 ? len : (int)alloc_len)) {
                                 Serial.printf("[ART] DL progress: %u/%d bytes avail=%u conn=%d\n",

@@ -56,6 +56,7 @@ int  night_level      = BRIGHTNESS_DIM_MIN;
 int  night_touch_level = DEFAULT_NIGHT_TOUCH;
 volatile uint32_t night_wake_ms = 0;
 bool lyrics_enabled = true;
+bool auto_update_enabled = true;
 // Amber only: the player shelf shows a clock instead of Next-up / lyrics (#199).
 // Off by default - it REPLACES two existing panes, so an existing device must
 // look unchanged until its owner asks for it.
@@ -70,6 +71,8 @@ bool blur_bg_enabled = true;
 String pending_wifi_ssid;
 String pending_wifi_pass;
 volatile bool wifi_creds_need_save = false;
+volatile bool wifi_user_op_in_progress = false;
+volatile uint32_t wifi_op_since = 0;   // millis() | 1 while the flag above is set
 volatile uint32_t last_touch_time = 0;
 volatile bool screen_dimmed = false;
 
@@ -209,6 +212,10 @@ volatile bool sonos_tasks_shutdown_requested = false;  // Signal Sonos tasks to 
 // ============================================================================
 SemaphoreHandle_t network_mutex = NULL;  // Created in main.cpp; serialises all WiFi/HTTPS ops
 volatile unsigned long last_network_end_ms  = 0;  // Last network op end (200ms general cooldown)
+volatile uint32_t last_soap_ok_ms     = 0;  // see ui_common.h: health stamps for the supervisor
+volatile uint32_t poll_heartbeat_ms   = 0;
+volatile uint32_t art_heartbeat_ms    = 0;
+volatile uint32_t last_topology_ok_ms = 0;
 volatile unsigned long last_https_end_ms    = 0;  // Last HTTPS session end (3000ms TLS residue)
 volatile unsigned long last_queue_fetch_time = 0; // Last updateQueue() end (3000ms Browse residue)
 volatile bool          art_download_in_progress = false; // True during download — suppresses SOAP polling
