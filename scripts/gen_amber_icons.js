@@ -310,9 +310,9 @@ function emitFont(name, px, icons, symbols, cpBase = CP_BASE) {
   const baseLine = BASE_LINE[px] || 0;
   s += `    .line_height = ${px + baseLine},\n    .base_line = ${baseLine},\n`;
   s += '#if !(LVGL_VERSION_MAJOR == 6 && LVGL_VERSION_MINOR == 0)\n    .subpx = LV_FONT_SUBPX_NONE,\n#endif\n';
-  s += '#if LV_VERSION_CHECK(7, 4, 0) || LVGL_VERSION_MAJOR >= 8\n    .underline_position = 0,\n    .underline_thickness = 0,\n#endif\n';
+  s += '// cppcheck-suppress syntaxError ; lvgl.h is not on the cppcheck include path so LV_VERSION_CHECK is undefined\n#if LV_VERSION_CHECK(7, 4, 0) || LVGL_VERSION_MAJOR >= 8\n    .underline_position = 0,\n    .underline_thickness = 0,\n#endif\n';
   s += '    .dsc = &font_dsc,\n';
-  s += '#if LV_VERSION_CHECK(8, 2, 0) || LVGL_VERSION_MAJOR >= 9\n    .fallback = NULL,\n#endif\n';
+  s += '// cppcheck-suppress syntaxError ; lvgl.h is not on the cppcheck include path so LV_VERSION_CHECK is undefined\n#if LV_VERSION_CHECK(8, 2, 0) || LVGL_VERSION_MAJOR >= 9\n    .fallback = NULL,\n#endif\n';
   s += '    .user_data = NULL,\n};\n\n';
   s += `#endif /*#if ${UP}*/\n`;
   return { source: s, glyphs, bytes: bitmap.length };

@@ -169,7 +169,7 @@ struct HaSnapshot {
     uint32_t valid;  // bit (1u << EntityId)
 
     void clear() {
-        memset(this, 0, sizeof(*this));
+        *this = HaSnapshot();  // value-init: zeroes every member, floats included
     }
     void setValid(int id, bool v) {
         if (v) valid |= (1u << id);
