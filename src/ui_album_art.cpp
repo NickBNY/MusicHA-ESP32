@@ -240,6 +240,11 @@ static int art_cache_lru = 0;  // Index of most recently used slot
 // to match exactly, so a "Various Artists" album - where the artist differs per
 // track - still fetches per track and stays correct.
 static char art_album_key[96] = "";
+// Idle wait of the art task when no URL is pending. requestAlbumArt() notifies the
+// task, so a new URL starts at once; this timeout only bounds how long the shutdown
+// and DMA-recovery flags (no notifier) wait to be seen. The supervisor art beat is
+// 60 s, so 500 ms is well inside it. ART_CHECK_INTERVAL_MS is left as it was.
+static constexpr uint32_t ART_IDLE_WAIT_MS = 500;
 
 // Interpolate a single 8-bit channel
 static inline uint8_t lerp8(uint8_t a, uint8_t b, int t) {
@@ -1173,7 +1178,10 @@ void albumArtTask(void* param) {
                 millis() - last_art_download_end_ms >= SDIO_INTER_DOWNLOAD_MS) {
                 art_download_in_progress = false;  // nothing to download — polling can resume
             }
-            vTaskDelay(pdMS_TO_TICKS(ART_CHECK_INTERVAL_MS));
+            // Sleep until requestAlbumArt() notifies, or ART_IDLE_WAIT_MS passes. The
+            // timeout is what keeps the shutdown and DMA-recovery flag checks at the
+            // top of this loop prompt: nothing notifies for those.
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ART_IDLE_WAIT_MS));
             continue;
         }
         if (url[0] != '\0') {
@@ -2098,6 +2106,8 @@ void requestAlbumArt(const String& url) {
         pending_art_url = url;
         xSemaphoreGive(art_mutex);
     }
+    // Wake the art task out of its idle wait so a new URL starts at once.
+    if (albumArtTaskHandle) xTaskNotifyGive(albumArtTaskHandle);
     // Do NOT set art_download_in_progress here. Flag is set AFTER sdioPreWait in the
     // art task loop, where flag=false allows polling to keep SDIO warm during the
     // storm-gate wait. Setting it here blocks polling → SDIO idle → DMA clock-gate.
