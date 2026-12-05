@@ -1365,10 +1365,12 @@ static void mainAppTask(void* param) {
             // ────────────────────────────────────────────────────────────────────
         }
 
-        // Sleep until LVGL's next timer is due, but never more than one frame: touch
+        // Sleep until LVGL's next timer is due, but never more than 16 ms: touch
         // wake requests, the sync tick and the OTA/clock state machines are polled
-        // once per pass and 16 ms is already below what anyone can perceive. The 2 ms
-        // floor keeps a runaway timer from starving the network tasks.
+        // once per pass and 16 ms is already below what anyone can perceive. The cap
+        // is not tied to LV_DEF_REFR_PERIOD (33 ms): it is the wake-up latency bound,
+        // and the 20 ms indev read timer keeps lv_timer_handler() under it anyway.
+        // The 2 ms floor keeps a runaway timer from starving the network tasks.
         if (idle_wait_ms < 2)  idle_wait_ms = 2;
         if (idle_wait_ms > 16) idle_wait_ms = 16;
         vTaskDelay(pdMS_TO_TICKS(idle_wait_ms));

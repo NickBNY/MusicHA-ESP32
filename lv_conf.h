@@ -42,7 +42,7 @@
 /**********************
  * RENDERING PERFORMANCE
  *********************/
-#define LV_DEF_REFR_PERIOD 16                  // 60 FPS (16ms refresh)
+#define LV_DEF_REFR_PERIOD 33                  // ~30 FPS (33 ms refresh); also the lv_anim tick period
 #define LV_INDEV_DEF_READ_PERIOD 20            // 50Hz input polling (optimized for performance)
 #define LV_USE_PERF_MONITOR 0                  // Disable for production
 
