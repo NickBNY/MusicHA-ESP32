@@ -12,6 +12,7 @@
 #include "freertos/semphr.h"
 #include "sonos_volume_logic.h"
 #include "sonos_events.h"
+#include "lazy_array.h"
 
 #define MAX_SONOS_DEVICES 32
 #define QUEUE_ITEMS_MAX 50  // Keep at 50 for stable performance
@@ -122,7 +123,8 @@ struct SonosDevice {
     // Queue
     int currentTrackNumber;
     int totalTracks;
-    QueueItem queue[QUEUE_ITEMS_MAX];
+    // Allocated on first use (lazy_array.h): only the selected speaker has a queue.
+    LazyArray<QueueItem, QUEUE_ITEMS_MAX> queue;
     int queueSize;
     
     // Connection state

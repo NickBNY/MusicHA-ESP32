@@ -2241,6 +2241,13 @@ bool SonosController::updateQueue(int startIndex) {
         result = decodeHTML(result);
         
         dev->queueSize = 0;
+        // Storage is allocated here, on first use. queueSize stays 0 on failure so no
+        // reader indexes an array that is not there.
+        if (!dev->queue.ensure()) {
+            Serial.println("[SONOS] Queue storage allocation failed");
+            xSemaphoreGive(deviceMutex);
+            return false;
+        }
         int pos = 0;
         
         while (dev->queueSize < QUEUE_ITEMS_MAX && pos < (int)result.length()) {
