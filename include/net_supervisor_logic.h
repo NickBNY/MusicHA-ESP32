@@ -149,6 +149,34 @@ inline void recordRestart(RestartGuard& g, uint32_t uptimeS) {
     g.ageS = (g.count == 0) ? 0 : windowAgeS(g, uptimeS);
     g.count++;
 }
+// ── Wi-Fi never connected: restart ──────────────────────────────────────────
+// "If Wi-Fi does not connect, restart the device." Separate from the ladder's
+// R_REBOOT (15 minutes unhealthy, 10 minute uptime floor): a panel whose Wi-Fi
+// is down from boot would otherwise wait 15 minutes. After WIFI_BOOT_GRACE_MS of
+// continuous disconnect the panel shows a countdown for WIFI_BOOT_COUNTDOWN_MS,
+// then restarts. The uptime floor does not apply; the 2-per-6-hours RestartGuard
+// does, so a router that is simply off ends in a panel that stays up and keeps
+// retrying. Never without saved credentials, never during an update, never while
+// the user is using the panel or running a Wi-Fi setup.
+constexpr uint32_t WIFI_BOOT_GRACE_MS     = 180000;
+constexpr uint32_t WIFI_BOOT_COUNTDOWN_MS = 10000;
+enum WifiBootAction : uint8_t { WB_NONE = 0, WB_COUNTDOWN, WB_RESTART };
+struct WifiBootDecision {
+    WifiBootAction action;
+    uint32_t       secondsLeft;   // WB_COUNTDOWN only, 10..1
+};
+inline WifiBootDecision wifiBootDecide(bool haveCreds, bool wifiUp, bool otaBusy, bool userOpBusy,
+                                       uint32_t disconnectedMs, uint32_t untouchedMs, uint32_t idleMs,
+                                       const RestartGuard& g, uint32_t uptimeS) {
+    const WifiBootDecision none = { WB_NONE, 0 };
+    if (!haveCreds || wifiUp || otaBusy || userOpBusy) return none;
+    if (untouchedMs < idleMs) return none;
+    if (limitReached(g, uptimeS)) return none;
+    if (disconnectedMs < WIFI_BOOT_GRACE_MS) return none;
+    const uint32_t into = disconnectedMs - WIFI_BOOT_GRACE_MS;
+    if (into >= WIFI_BOOT_COUNTDOWN_MS) return { WB_RESTART, 0 };
+    return { WB_COUNTDOWN, (WIFI_BOOT_COUNTDOWN_MS - into + 999u) / 1000u };
+}
 // ── Ladder ──────────────────────────────────────────────────────────────────
 // A stamp for "now" that is never 0. Not `now | 1`: that is up to 1 ms in the
 // future, which elapsed() reads as a span of about 49 days.

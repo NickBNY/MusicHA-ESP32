@@ -46,6 +46,7 @@ enum Cause : uint8_t {
     CAUSE_DMA_WIFI_STOP,  // DMA still low even with Wi-Fi stopped
     CAUSE_LOW_MEMORY,     // the daily memory check found the heap exhausted
     CAUSE_SUPERVISOR,     // the network supervisor ran out of gentler fixes
+    CAUSE_WIFI_NO_CONNECT, // saved Wi-Fi never connected; restarted after the grace period
 };
 
 constexpr uint32_t UPTIME_UNKNOWN  = 0xFFFFFFFFu;
@@ -161,6 +162,7 @@ inline const char* label(const Entry& en) {
             case CAUSE_DMA_WIFI_STOP: return "Low memory (self-restart)";
             case CAUSE_LOW_MEMORY:    return "Low memory (daily check)";
             case CAUSE_SUPERVISOR:    return "Restarted by network check";
+            case CAUSE_WIFI_NO_CONNECT: return "Wi-Fi did not connect";
             default:                  return "Restarted";
         }
     }
@@ -190,7 +192,8 @@ inline bool unexpected(const Entry& en) {
         case RST_SW:
             return en.cause == CAUSE_DMA_RECONNECT || en.cause == CAUSE_WIFI_TIMEOUT ||
                    en.cause == CAUSE_DMA_WIFI_STOP || en.cause == CAUSE_OTA_FAILED ||
-                   en.cause == CAUSE_LOW_MEMORY || en.cause == CAUSE_SUPERVISOR;
+                   en.cause == CAUSE_LOW_MEMORY || en.cause == CAUSE_SUPERVISOR ||
+                   en.cause == CAUSE_WIFI_NO_CONNECT;
         default:
             return false;
     }
