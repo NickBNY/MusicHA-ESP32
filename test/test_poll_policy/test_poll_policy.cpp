@@ -51,6 +51,86 @@ void test_interval_values(void) {
     Inputs awake{false, false, 50000, 0};
     TEST_ASSERT_EQUAL_UINT32(BASE_MS, intervalMs(awake));
 }
+// ── transportDue ─────────────────────────────────────────────────────────────
+static TransportInputs steady() {
+    // Playing, last read 500 ms ago, 1 cycle since, no recent events.
+    return TransportInputs{true, false, 100500, 1, 100000, 50000, 60000};
+}
+void test_transport_paused_and_stopped_every_cycle(void) {
+    TransportInputs in = steady();
+    in.playing = false;   // paused or stopped
+    in.cyclesSinceRead = 1;
+    TEST_ASSERT_TRUE(transportDue(in));
+    in.nowMs = in.lastTransportMs;   // even in the same millisecond
+    TEST_ASSERT_TRUE(transportDue(in));
+}
+void test_transport_playing_skips_between_reads(void) {
+    TransportInputs in = steady();
+    TEST_ASSERT_FALSE(transportDue(in));
+    in.cyclesSinceRead = 2;
+    TEST_ASSERT_FALSE(transportDue(in));
+}
+void test_transport_playing_runs_every_nth_cycle(void) {
+    TransportInputs in = steady();
+    in.cyclesSinceRead = PLAYING_EVERY_N_CYCLES;
+    TEST_ASSERT_TRUE(transportDue(in));
+}
+void test_transport_playing_time_cap(void) {
+    TransportInputs in = steady();
+    in.nowMs = in.lastTransportMs + PLAYING_MAX_GAP_MS - 1;
+    TEST_ASSERT_FALSE(transportDue(in));
+    in.nowMs = in.lastTransportMs + PLAYING_MAX_GAP_MS;
+    TEST_ASSERT_TRUE(transportDue(in));
+}
+void test_transport_first_read_is_due(void) {
+    TransportInputs in = steady();
+    in.lastTransportMs = 0;
+    TEST_ASSERT_TRUE(transportDue(in));
+}
+void test_transport_command_nudge_forces_read(void) {
+    TransportInputs in = steady();
+    in.lastActivityMs = in.lastTransportMs + 200;   // command after the last read
+    TEST_ASSERT_TRUE(transportDue(in));
+    in.lastActivityMs = in.lastTransportMs - 1;     // command before it: already covered
+    TEST_ASSERT_FALSE(transportDue(in));
+}
+void test_transport_wake_forces_read(void) {
+    // A wake stamps lastActivityMs through pollNudge(), same path as a command.
+    TransportInputs in = steady();
+    in.lastActivityMs = in.nowMs;
+    TEST_ASSERT_TRUE(transportDue(in));
+}
+void test_transport_track_change_forces_read(void) {
+    TransportInputs in = steady();
+    in.lastTrackChangeMs = in.lastTransportMs + 10;
+    TEST_ASSERT_TRUE(transportDue(in));
+    in.lastTrackChangeMs = in.lastTransportMs - 10;
+    TEST_ASSERT_FALSE(transportDue(in));
+}
+void test_transport_state_change_forces_read(void) {
+    TransportInputs in = steady();
+    in.stateChanged = true;
+    TEST_ASSERT_TRUE(transportDue(in));
+}
+void test_transport_wrap_safe(void) {
+    // Last read 1 s before the wrap, now 1 s after it: 2 s elapsed, 1 cycle.
+    TransportInputs in{true, false, 999, 1, 0xFFFFFFFFu - 999u, 0, 0};
+    TEST_ASSERT_FALSE(transportDue(in));
+    // 4 s elapsed across the wrap: time cap fires.
+    in.nowMs = 3000;
+    TEST_ASSERT_TRUE(transportDue(in));
+    // Command stamped just after the read, across the wrap: still "since".
+    in.nowMs = 999;
+    in.lastActivityMs = 0xFFFFFFFFu - 500u;
+    TEST_ASSERT_TRUE(transportDue(in));
+    // Activity stamped before the read, across the wrap: not "since".
+    in.lastActivityMs = 0xFFFFFFFFu - 1500u;
+    TEST_ASSERT_FALSE(transportDue(in));
+}
+void test_transport_constants(void) {
+    TEST_ASSERT_EQUAL_UINT32(3, PLAYING_EVERY_N_CYCLES);
+    TEST_ASSERT_EQUAL_UINT32(4000, PLAYING_MAX_GAP_MS);
+}
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_playing_never_backs_off);
@@ -60,5 +140,16 @@ int main(int, char**) {
     RUN_TEST(test_no_activity_stamp_counts_as_long_ago);
     RUN_TEST(test_millis_wrap);
     RUN_TEST(test_interval_values);
+    RUN_TEST(test_transport_paused_and_stopped_every_cycle);
+    RUN_TEST(test_transport_playing_skips_between_reads);
+    RUN_TEST(test_transport_playing_runs_every_nth_cycle);
+    RUN_TEST(test_transport_playing_time_cap);
+    RUN_TEST(test_transport_first_read_is_due);
+    RUN_TEST(test_transport_command_nudge_forces_read);
+    RUN_TEST(test_transport_wake_forces_read);
+    RUN_TEST(test_transport_track_change_forces_read);
+    RUN_TEST(test_transport_state_change_forces_read);
+    RUN_TEST(test_transport_wrap_safe);
+    RUN_TEST(test_transport_constants);
     return UNITY_END();
 }

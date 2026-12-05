@@ -2758,7 +2758,29 @@ void SonosController::pollingTaskFunction(void* param) {
                 }
             }
 
-            ctrl->updatePlaybackState();
+            {
+                // While playing, GetTransportInfo runs every Nth cycle (include/poll_policy.h);
+                // commands, wake, track changes and a state change bring it forward.
+                static uint32_t s_last_transport_ms = 0;
+                static uint32_t s_cycles_since_read = 0;
+                static bool s_prev_playing = false;
+                s_cycles_since_read++;
+                poll_policy::TransportInputs ti;
+                ti.playing           = dev->isPlaying;
+                ti.stateChanged      = (dev->isPlaying != s_prev_playing);
+                ti.nowMs             = millis();
+                ti.cyclesSinceRead   = s_cycles_since_read;
+                ti.lastTransportMs   = s_last_transport_ms;
+                ti.lastActivityMs    = ctrl->lastActivityMs;
+                ti.lastTrackChangeMs = (uint32_t)last_track_change_ms;
+                if (poll_policy::transportDue(ti)) {
+                    if (ctrl->updatePlaybackState()) {
+                        s_last_transport_ms = millis() | 1;   // |1: 0 means "none yet"
+                        s_cycles_since_read = 0;
+                    }
+                }
+                s_prev_playing = dev->isPlaying;
+            }
             }   // !idle_backoff
 
             // ── On-demand queue window fetch ──────────────────────────────────────
