@@ -140,6 +140,9 @@ void buildAmberPlayer(void);      // ui_theme_amber.cpp
 void amberBuildOverlays(lv_obj_t* screen);
 bool amberShowQueue(void);
 bool amberShowRooms(void);
+// Same frame as Rooms, in GROUP mode: tap a speaker to add it to or remove it from the
+// selected speaker's group. False when the Amber player is not built.
+bool amberShowGroup(void);
 void amberHideOverlay(void);
 void amberRefreshQueue(void);   // no-op unless the queue drawer is open
 bool amberOverlayOpen(void);

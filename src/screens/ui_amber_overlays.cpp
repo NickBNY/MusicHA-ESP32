@@ -27,6 +27,9 @@
 #include "amber_icons.h"
 #include "clock_screen.h"   // clock_12h, for the sleep timer's stop time
 #include "sleep_timer.h"
+#include "ui_sonos_adapter.h"       // group picker: membership, join/leave
+#include "ui_group_pending_logic.h" // per-row joining/leaving feedback
+#include <new>
 #include <ctype.h>
 #include <time.h>
 
@@ -45,6 +48,9 @@ static lv_obj_t* ov_queue_list  = nullptr;
 static lv_obj_t* ov_queue_sub   = nullptr;
 static lv_obj_t* ov_rooms       = nullptr;
 static lv_obj_t* ov_rooms_list  = nullptr;
+static lv_obj_t* ov_rooms_title = nullptr;   // "Rooms" or "Speakers"
+static lv_timer_t* ov_grp_timer = nullptr;   // 500 ms refresh, exists only while GROUP mode is shown
+static bool      ov_group_mode  = false;
 static lv_obj_t* ov_clear_btn   = nullptr;   // arms on first tap, clears on second
 static lv_obj_t* ov_sleep       = nullptr;   // sleep timer sheet (issue #173)
 static lv_obj_t* ov_sleep_sub   = nullptr;   // "STOPS KIDS ROOM"
@@ -54,6 +60,8 @@ static lv_obj_t* ov_sleep_left  = nullptr;   // "23"
 static lv_obj_t* ov_sleep_at    = nullptr;   // "Music stops at 22:15"
 static uint32_t  ov_clear_armed_ms = 0;
 #define OV_CLEAR_ARM_MS 4000
+
+static int ov_grow_n = 0;                    // rows built in GROUP mode (see the group picker below)
 
 // Which screen the pointers above belong to.
 static lv_obj_t* ov_owner = nullptr;
@@ -71,7 +79,10 @@ static void ov_deleted(lv_event_t* e) {
     if ((lv_obj_t*)lv_event_get_target(e) != ov_owner) return;
     ov_owner = nullptr;
     ov_scrim = ov_queue = ov_queue_list = ov_queue_sub = nullptr;
-    ov_rooms = ov_rooms_list = ov_clear_btn = nullptr;
+    ov_rooms = ov_rooms_list = ov_clear_btn = ov_rooms_title = nullptr;
+    if (ov_grp_timer) { lv_timer_delete(ov_grp_timer); ov_grp_timer = nullptr; }
+    ov_group_mode = false;
+    ov_grow_n = 0;
     ov_sleep = ov_sleep_sub = ov_sleep_pick = ov_sleep_armed = nullptr;
     ov_sleep_left = ov_sleep_at = nullptr;
     ov_clear_armed_ms = 0;
@@ -352,6 +363,7 @@ static void ovBuildRooms(lv_obj_t* parent) {
 
     lv_obj_t* t = ambLabel(head, &font_text_20, AMB_TEXT, "Rooms");
     lv_obj_align(t, LV_ALIGN_LEFT_MID, 0, 0);
+    ov_rooms_title = t;
     lv_obj_t* x = ovCloseBtn(head, 38);
     lv_obj_align(x, LV_ALIGN_RIGHT_MID, 0, 0);
 
@@ -537,6 +549,236 @@ static lv_obj_t* ovSleepBtn(lv_obj_t* parent, int h, int radius, lv_event_cb_t c
     return b;
 }
 
+// ── Group picker (GROUP mode of the Rooms frame) ────────────────────────────
+// Same frame as Rooms. One row per speaker: a check (filled for members), the name,
+// a status line, and the speaker's volume when it is known. Tapping a row adds or
+// removes that speaker from the selected speaker's group. The join/leave is a SOAP
+// round trip, so it runs through uiOffloadStart() and the row shows "Joining..." or
+// "Leaving..." until the topology confirms it (grouppick::RowPending), or "Failed".
+//
+// The selected speaker and the group's coordinator are locked: removing the room
+// you control, or the one the group plays from, would drop the player's own
+// context. Switch rooms with the pill instead.
+#define OV_GRP_TICK_MS   500
+#define OV_GRP_HEAL_MS   30000
+#define OV_CHECK_D       26
+#define OV_CHECK_DOT     10
+#define OV_GRP_NAME_W    250
+
+struct OvGrpRow {
+    lv_obj_t* check;
+    lv_obj_t* dot;
+    lv_obj_t* sub;
+    lv_obj_t* vol;
+    int       idx;
+    int       state;       // last painted (phase * 2 + shown member), -1 = nothing yet
+    char      hint[96];    // status line when nothing is pending
+};
+static OvGrpRow  ov_grow[MAX_SONOS_DEVICES];
+static grouppick::RowPending ov_gpend[MAX_SONOS_DEVICES];
+static uint32_t  ov_gsig = 0;                 // layout signature of the rows built
+static volatile bool     ov_gbusy = false;    // one join/leave task at a time
+static volatile uint32_t ov_gbusy_since = 0;  // millis() | 1 while ov_gbusy is set
+
+struct GrpJob { int idx; bool want; bool ok; };
+
+static void ovGroupStop(void) {
+    if (ov_grp_timer) { lv_timer_delete(ov_grp_timer); ov_grp_timer = nullptr; }
+    ov_group_mode = false;
+    ov_grow_n = 0;
+}
+
+static uint32_t ovGrpSignature(void) {
+    const int cnt = sonos.getDeviceCount();
+    uint32_t mask = 0;
+    for (int i = 0; i < cnt && i < 32; i++) if (uiso::isMember(i)) mask |= (1u << i);
+    uint32_t h = mask;
+    h = h * 31u + (uint32_t)cnt;
+    h = h * 31u + (uint32_t)(uiso::selectedIndex() + 1);
+    h = h * 31u + (uint32_t)(uiso::coordinatorIndex() + 1);
+    return h;
+}
+
+// Repaints the rows in place: check, status line, volume. Writes only on change.
+static void ovGrpUpdate(uint32_t now) {
+    for (int r = 0; r < ov_grow_n; r++) {
+        OvGrpRow& row = ov_grow[r];
+        grouppick::RowPending& pend = ov_gpend[row.idx];
+        const bool member = uiso::isMember(row.idx);
+        const grouppick::Phase ph = pend.update(now, member);
+        const bool shown = (ph == grouppick::PENDING) ? pend.want : member;
+        const int state = (int)ph * 2 + (shown ? 1 : 0);
+        if (state != row.state) {
+            row.state = state;
+            lv_obj_set_style_bg_color(row.check, shown ? AMB_ACCENT : AMB_RAISED, 0);
+            lv_obj_set_hidden(row.dot, !shown);
+            const char* txt = row.hint;
+            lv_color_t col = AMB_TEXT3;
+            if (ph == grouppick::PENDING)        { txt = pend.want ? "Joining..." : "Leaving..."; col = AMB_ACCENT; }
+            else if (ph == grouppick::CONFIRMED) { txt = pend.want ? "Joined" : "Removed";        col = AMB_LIVE; }
+            else if (ph == grouppick::FAILED)    { txt = "Failed";                                col = AMB_TEXT3; }
+            ovSetText(row.sub, txt);
+            lv_obj_set_style_text_color(row.sub, col, 0);
+        }
+        char vol[8] = "";
+        if (uiso::deviceVolumeKnown(row.idx)) snprintf(vol, sizeof(vol), "%d", uiso::deviceVolume(row.idx));
+        ovSetText(row.vol, vol);
+    }
+}
+
+static void ovGrpJobWork(void* a) {
+    GrpJob* j = (GrpJob*)a;
+    j->ok = j->want ? uiso::join(j->idx) : uiso::leave(j->idx);
+    uiso::refreshTopology();
+}
+
+static void ovFillGroup(void);
+
+static void ovGrpJobDone(void* a) {
+    delete (GrpJob*)a;
+    ov_gbusy = false;
+    ov_gbusy_since = 0;
+    if (ov_group_mode && ov_rooms && !lv_obj_is_hidden(ov_rooms)) {
+        ovFillGroup();
+        ovGrpUpdate(millis());
+    }
+}
+
+static void ovGrpTap(lv_event_t* e) {
+    const int idx = (int)(intptr_t)lv_obj_get_user_data((lv_obj_t*)lv_event_get_target(e));
+    if (idx < 0 || idx >= MAX_SONOS_DEVICES || ov_gbusy) return;
+    if (idx == uiso::selectedIndex() || idx == uiso::coordinatorIndex()) return;
+    const bool want = !uiso::isMember(idx);
+    GrpJob* job = new (std::nothrow) GrpJob{idx, want, false};
+    if (!job) return;
+    ov_gbusy = true;
+    ov_gbusy_since = millis() | 1u;
+    ov_gpend[idx].begin(millis(), want);
+    if (!uiOffloadStart("GrpJoin", 8192, ovGrpJobWork, ovGrpJobDone, job)) {
+        delete job;                         // nothing started: release the guard
+        ov_gbusy = false;
+        ov_gbusy_since = 0;
+        ov_gpend[idx].reset();
+    }
+    ovGrpUpdate(millis());
+}
+
+static void ovGrpTick(lv_timer_t*) {
+    if (!ov_group_mode || !ov_rooms || lv_obj_is_hidden(ov_rooms)) return;
+    const uint32_t now = millis();
+    // A job that never reports back would leave every row dead: heal after 30 s.
+    if (ov_gbusy && (uint32_t)(now - ov_gbusy_since) >= OV_GRP_HEAL_MS) {
+        ov_gbusy = false;
+        ov_gbusy_since = 0;
+    }
+    if (ovGrpSignature() != ov_gsig) ovFillGroup();   // device count or membership changed
+    ovGrpUpdate(now);
+}
+
+static void ovFillGroup(void) {
+    if (!ov_rooms_list) return;
+    lv_obj_clean(ov_rooms_list);
+    ov_grow_n = 0;
+    ov_gsig = ovGrpSignature();
+
+    const int cnt = sonos.getDeviceCount();
+    const int sel = uiso::selectedIndex();
+    const int coord = uiso::coordinatorIndex();
+
+    for (int i = 0; i < cnt && i < MAX_SONOS_DEVICES; i++) {
+        SonosDevice* d = sonos.getDevice(i);
+        if (!d) continue;
+        // Strings are snapshotted under the device lock, as in ovFillRooms().
+        String s_room, s_artist;
+        bool s_playing = false;
+        SemaphoreHandle_t dm = sonos.getDeviceMutex();
+        if (dm && xSemaphoreTake(dm, pdMS_TO_TICKS(30)) == pdTRUE) {
+            s_room    = d->roomName;
+            s_artist  = d->currentArtist;
+            s_playing = d->isPlaying;
+            xSemaphoreGive(dm);
+        } else {
+            s_room    = d->ip.toString();
+            s_playing = d->isPlaying;
+        }
+        const bool locked = (i == sel || i == coord);
+
+        lv_obj_t* card = lv_obj_create(ov_rooms_list);
+        lv_obj_set_size(card, lv_pct(100), SY(OV_ROW_H));
+        lv_obj_set_style_bg_color(card, AMB_MODAL, 0);
+        lv_obj_set_style_radius(card, SMIN(12), 0);
+        lv_obj_set_style_border_width(card, locked ? 1 : 0, 0);
+        lv_obj_set_style_border_color(card, AMB_ACCENT_DIM, 0);
+        lv_obj_set_style_pad_hor(card, SX(14), 0);
+        lv_obj_set_style_pad_ver(card, 0, 0);
+        lv_obj_set_scrollable(card, false);
+        if (locked) {
+            lv_obj_set_clickable(card, false);
+            lv_obj_set_style_opa(card, LV_OPA_60, 0);
+        } else {
+            lv_obj_set_style_bg_color(card, AMB_RAISED, LV_STATE_PRESSED);
+            lv_obj_set_user_data(card, (void*)(intptr_t)i);
+            lv_obj_add_event_cb(card, ovGrpTap, LV_EVENT_CLICKED, NULL);
+        }
+
+        OvGrpRow& row = ov_grow[ov_grow_n++];
+        row.idx = i;
+        row.state = -1;
+        if (s_playing && s_artist.length()) snprintf(row.hint, sizeof(row.hint), "Playing · %s", s_artist.c_str());
+        else snprintf(row.hint, sizeof(row.hint), "%s", locked ? (i == sel ? "Selected speaker" : "Group leader") : (s_playing ? "Playing" : "Idle"));
+
+        row.check = lv_obj_create(card);
+        lv_obj_remove_style_all(row.check);
+        lv_obj_set_size(row.check, SMIN(OV_CHECK_D), SMIN(OV_CHECK_D));
+        lv_obj_set_style_radius(row.check, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_opa(row.check, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(row.check, AMB_RAISED, 0);
+        lv_obj_set_style_border_width(row.check, 1, 0);
+        lv_obj_set_style_border_color(row.check, AMB_BORDER, 0);
+        lv_obj_set_clickable(row.check, false);
+        lv_obj_align(row.check, LV_ALIGN_LEFT_MID, 0, 0);
+        row.dot = lv_obj_create(row.check);
+        lv_obj_remove_style_all(row.dot);
+        lv_obj_set_size(row.dot, SMIN(OV_CHECK_DOT), SMIN(OV_CHECK_DOT));
+        lv_obj_set_style_radius(row.dot, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_opa(row.dot, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(row.dot, AMB_ON_ACCENT, 0);
+        lv_obj_set_clickable(row.dot, false);
+        lv_obj_center(row.dot);
+        lv_obj_set_hidden(row.dot, true);
+
+        lv_obj_t* name = ambOneLine(card, &font_text_16, AMB_TEXT, s_room.c_str(), OV_GRP_NAME_W);
+        lv_obj_align(name, LV_ALIGN_LEFT_MID, SX(40), SY(-9));
+        row.sub = ambOneLine(card, &font_text_12, AMB_TEXT3, row.hint, OV_GRP_NAME_W);
+        lv_obj_align(row.sub, LV_ALIGN_LEFT_MID, SX(40), SY(11));
+        row.vol = ambLabel(card, &font_text_14, AMB_TEXT2, "");
+        lv_obj_align(row.vol, LV_ALIGN_RIGHT_MID, 0, 0);
+    }
+
+    if (ov_grow_n == 0) {
+        lv_obj_t* l = ambLabel(ov_rooms_list, &font_text_14, AMB_TEXT3, "No speakers found - scan in Settings");
+        lv_obj_set_width(l, lv_pct(100));
+    }
+
+    // Footer: the full Groups screen stays one tap away.
+    lv_obj_t* adv = lv_button_create(ov_rooms_list);
+    lv_obj_set_size(adv, lv_pct(100), SY(44));
+    lv_obj_set_style_radius(adv, SMIN(10), 0);
+    lv_obj_set_style_bg_opa(adv, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(adv, 1, 0);
+    lv_obj_set_style_border_color(adv, AMB_BORDER, 0);
+    lv_obj_set_style_bg_color(adv, AMB_CARD, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(adv, LV_OPA_COVER, LV_STATE_PRESSED);
+    lv_obj_set_style_shadow_width(adv, 0, 0);
+    lv_obj_set_style_pad_all(adv, 0, 0);
+    lv_obj_add_event_cb(adv, [](lv_event_t*) {
+        amberHideOverlay();
+        ev_groups(NULL);
+    }, LV_EVENT_CLICKED, NULL);
+    lv_obj_t* al = ambLabel(adv, &font_text_14, AMB_TEXT2, "Advanced groups");
+    lv_obj_center(al);
+}
+
 static void ovBuildSleep(lv_obj_t* parent) {
     ov_sleep = lv_obj_create(parent);
     lv_obj_set_size(ov_sleep, SX(OV_ROOMS_W), LV_SIZE_CONTENT);
@@ -683,6 +925,7 @@ bool amberShowQueue(void) {
     // panels would be a confusing way to find out.
     if (ov_rooms) lv_obj_set_hidden(ov_rooms, true);
     if (ov_sleep) lv_obj_set_hidden(ov_sleep, true);
+    ovGroupStop();
     ovFillQueue();
     lv_obj_set_hidden(ov_scrim, false);
     lv_obj_set_hidden(ov_queue, false);
@@ -695,7 +938,26 @@ bool amberShowRooms(void) {
     if (!ov_rooms || !ov_scrim) return false;
     if (ov_queue) lv_obj_set_hidden(ov_queue, true);
     if (ov_sleep) lv_obj_set_hidden(ov_sleep, true);
+    ovGroupStop();
+    ovSetText(ov_rooms_title, "Rooms");
     ovFillRooms();
+    lv_obj_set_hidden(ov_scrim, false);
+    lv_obj_set_hidden(ov_rooms, false);
+    lv_obj_move_foreground(ov_scrim);
+    lv_obj_move_foreground(ov_rooms);
+    return true;
+}
+
+bool amberShowGroup(void) {
+    if (!ov_rooms || !ov_scrim || !ov_rooms_title) return false;
+    if (ov_queue) lv_obj_set_hidden(ov_queue, true);
+    if (ov_sleep) lv_obj_set_hidden(ov_sleep, true);
+    ov_group_mode = true;
+    ovSetText(ov_rooms_title, "Speakers");
+    for (int i = 0; i < MAX_SONOS_DEVICES; i++) ov_gpend[i].reset();
+    ovFillGroup();
+    ovGrpUpdate(millis());
+    if (!ov_grp_timer) ov_grp_timer = lv_timer_create(ovGrpTick, OV_GRP_TICK_MS, nullptr);
     lv_obj_set_hidden(ov_scrim, false);
     lv_obj_set_hidden(ov_rooms, false);
     lv_obj_move_foreground(ov_scrim);
@@ -715,6 +977,7 @@ void amberRefreshQueue(void) {
 }
 
 void amberHideOverlay(void) {
+    ovGroupStop();
     if (ov_scrim) lv_obj_set_hidden(ov_scrim, true);
     if (ov_queue) lv_obj_set_hidden(ov_queue, true);
     if (ov_rooms) lv_obj_set_hidden(ov_rooms, true);
@@ -758,6 +1021,7 @@ bool amberShowSleep(void) {
     if (!ov_sleep || !ov_scrim) return false;
     if (ov_queue) lv_obj_set_hidden(ov_queue, true);
     if (ov_rooms) lv_obj_set_hidden(ov_rooms, true);
+    ovGroupStop();
     // A timer may have been set or changed in the Sonos app since the last read.
     // Ask now; the button's one-second tick redraws the sheet when it lands.
     sonos.refreshSleepTimer();

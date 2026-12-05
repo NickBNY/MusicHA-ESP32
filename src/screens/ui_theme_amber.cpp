@@ -22,7 +22,8 @@
  *   transport     y 268 .. 344   scrim over the art's foot, five buttons (SMIN)
  *   shelf         y 344 .. 480   next-up / lyrics
  *   right column  x 370 .. 778
- *   recents grid  y 284 .. 428   auto-sized tiles, see the arithmetic below
+ *   recents grid  y 284 .. 428   auto-sized tiles, left of the volume ring
+ *   volume ring   x 630 .. 778   y 252 .. 400, SMIN(148) round (ui_volume_ring.cpp)
  *
  * CONTRACT (ui_theme.h): a builder MUST assign every player widget global —
  * updateUI() and the line-in/TV handlers dereference them without null checks.
@@ -42,6 +43,7 @@
 #include "favorites.h"         // favourites feed the recents grid
 #include "recents.h"           // recents ring, shown in the grid
 #include "action_feedback.h"   // START feedback on a tapped tile
+#include "ui_sonos_adapter.h"  // group member count for the header badge
 #include "config.h"
 #include <time.h>
 #include <ctype.h>
@@ -74,17 +76,20 @@
 // former on the latter: clearance goes 7px -> 19px on the 4", 9px -> 24px on
 // the 7", and the pill still keeps an 18px gap.
 // Right column, top to bottom. The transport moved onto the foot of the artwork,
-// so the rows below the progress bar now carry the volume row and the recents grid.
+// so the rows below the progress bar now carry the recents grid and, at the right
+// edge, the volume ring.
 //
 //   artist 72 | title 100..178 | album 180 | progress 206 | times 218
-//   volume 248..276 | recents grid 284..428 | bottom band 432..480
+//   ring 252..400 (right) | recents grid 284..428 (left) | bottom band 432..480
 #define AP_ARTIST_Y   72
 #define AP_TITLE_Y    100
 #define AP_TITLE_H    78
 #define AP_ALBUM_Y    180
 #define AP_PROG_Y     206
 #define AP_TIME_Y     218
-#define AP_VOL_Y      258                  // slider; mute button AP_VOL_Y-10, readout AP_VOL_Y-6
+#define AP_RING_Y     252                  // volume ring top (design.md section D)
+#define AP_RING_D     148                  // ring diameter, SMIN
+#define AP_RING_GAP   14                   // clear space between the grid and the ring
 #define AP_GRID_Y     284
 #define AP_GRID_H     144
 #define AP_BAND_Y     432                  // battery / sleep band to the bottom edge
@@ -97,12 +102,12 @@
 #define AP_BAR_H      (AP_ART - AP_BAR_Y)  // 76
 
 // ── Recents grid arithmetic (design.md section C) ───────────────────────────
-// W = SX(408), H = SY(144), gap = SMIN(6); minW = SX(118);
+// W = SX(408) - SMIN(148) - SX(14), H = SY(144), gap = SMIN(6); minW = SX(118);
 // minH = SY(3) + lh(text_14) + max(lh(text_12), lh(icon_16)) + SY(4).
 // cols = clamp((W+gap)/(minW+gap), 1, 4), rows = clamp((H+gap)/(minH+gap), 1, 3),
 // tile_w = (W-(cols-1)*gap)/cols, tile_h = (H-(rows-1)*gap)/rows.
-//   4" (800x480): W 408, H 144, gap 6, minW 118, minH ~41 -> 3 x 3 tiles of 132 x 44.
-//   7" (1024x600): W 522, H 180, gap 7, minW 151, minH ~53 -> 3 x 3 tiles of 169 x 55.
+//   4" (800x480): W 246, H 144, gap 6, minW 118, minH ~41 -> 2 x 3 tiles of 120 x 44.
+//   7" (1024x600): W 319, H 180, gap 7, minW 151, minH ~53 -> 2 x 3 tiles of 156 x 55.
 // RC_MAX_TILES objects are built once (cols <= 4, rows <= 3); the ones beyond
 // cols*rows stay parked and hidden.
 #define RC_MAX_TILES  12
@@ -165,6 +170,38 @@ static String ap_lyric_last;
 static void spFitLyric(lv_obj_t* lbl, const char* text);
 static bool topClockTick(void);
 
+// ── Group button ────────────────────────────────────────────────────────────
+// The header chip opens the GROUP overlay and wears a badge with the number of
+// speakers in the selected speaker's group. Refreshed about once a second from
+// shelfSwapCb (the count is cheap but not free).
+static lv_obj_t* ap_grp_badge     = nullptr;
+static lv_obj_t* ap_grp_badge_lbl = nullptr;
+static uint32_t  ap_grp_badge_ms  = 0;
+static int       ap_grp_badge_n   = -1;
+
+static void grpBadgeRefresh(bool force) {
+    if (!ap_grp_badge || !ap_grp_badge_lbl) return;
+    const uint32_t now = millis();
+    if (!force && now - ap_grp_badge_ms < 1000) return;
+    ap_grp_badge_ms = now;
+    const int n = uiso::count();
+    if (n == ap_grp_badge_n) return;
+    ap_grp_badge_n = n;
+    char buf[8];
+    if (n > 9) snprintf(buf, sizeof(buf), "9+");
+    else       snprintf(buf, sizeof(buf), "%d", n < 0 ? 0 : n);
+    lv_label_set_text(ap_grp_badge_lbl, buf);
+    const bool multi = n >= 2;
+    lv_obj_set_style_bg_color(ap_grp_badge, multi ? AMB_ACCENT : AMB_RAISED, 0);
+    lv_obj_set_style_text_color(ap_grp_badge_lbl, multi ? AMB_ON_ACCENT : AMB_TEXT2, 0);
+    lv_obj_center(ap_grp_badge_lbl);
+}
+
+// Falls back to the full Groups screen if the overlay is not available.
+static void ev_group_btn(lv_event_t* e) {
+    if (!amberShowGroup()) ev_groups(e);
+}
+
 // ── Shelf ownership ─────────────────────────────────────────────────────────
 // The canvas shows Next-up and the lyrics as mutually exclusive occupants of the
 // same shelf (`shelfNext: !s.lyrics`), but nothing in the project broadcasts a
@@ -177,6 +214,7 @@ static void shelfSwapCb(lv_timer_t*) {
     if (!ap_shelf_next || !ap_lyric_slot) return;
 
     gridSync();
+    grpBadgeRefresh(false);
     const bool top_shown = topClockTick();
     // Never two clocks at once: the big shelf clock only shows when the top clock
     // is hidden (stopped or paused for 2 s). While the top clock shows, the shelf
@@ -590,6 +628,10 @@ static void ap_screen_deleted(lv_event_t*) {
     ap_shelf_clk = ApClock();
     ap_top_clk = ApClock();
     wifiBadgeDeleted();
+    ap_grp_badge = nullptr;
+    ap_grp_badge_lbl = nullptr;
+    ap_grp_badge_ms = 0;
+    ap_grp_badge_n = -1;
     ap_small_stopped_ms = 0;
     ap_lyric_last = "";
 }
@@ -1014,9 +1056,23 @@ void buildAmberPlayer() {
     // and the LRC indicator it replaces became the Lyrics on/off button under the
     // artwork.
     const int chip = AP_HEAD_H, gap = 10;
+    const int grp_x = AP_RIGHT - chip * 3 - gap * 2;
     lv_obj_t* grp = roundBtn(panel_right, AMB_IC_GROUPS, &font_icon_24,
-                             AP_RIGHT - chip * 3 - gap * 2, AP_HEAD_Y, chip, ev_groups, true, AMB_TEXT2);
+                             grp_x, AP_HEAD_Y, chip, ev_group_btn, true, AMB_TEXT2);
     lv_obj_set_ext_click_area(grp, 8);
+    // Count badge on the chip's top-right (design.md section C). Not clickable, so
+    // the tap reaches the button.
+    ap_grp_badge = lv_obj_create(panel_right);
+    lv_obj_remove_style_all(ap_grp_badge);
+    lv_obj_set_size(ap_grp_badge, SMIN(18), SMIN(18));
+    lv_obj_set_pos(ap_grp_badge, SX(grp_x + 30), SY(14));
+    lv_obj_set_style_radius(ap_grp_badge, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(ap_grp_badge, LV_OPA_COVER, 0);
+    lv_obj_set_scrollable(ap_grp_badge, false);
+    lv_obj_set_clickable(ap_grp_badge, false);
+    ap_grp_badge_lbl = ambLabel(ap_grp_badge, &font_text_12, AMB_TEXT2, "");
+    lv_obj_center(ap_grp_badge_lbl);
+    grpBadgeRefresh(true);
 
     btn_queue = roundBtn(panel_right, AMB_IC_QUEUE, &font_icon_24,
                          AP_RIGHT - chip * 2 - gap, AP_HEAD_Y, chip, ev_queue, true, AMB_TEXT2);
@@ -1100,7 +1156,7 @@ void buildAmberPlayer() {
     // from the fonts' line heights, with no per-panel branch. Taps start the item
     // off the UI thread; feedbackBegin() runs only when a task was started.
     {
-        const int32_t W = SX(408), H = SY(AP_GRID_H), gap = SMIN(6);
+        const int32_t W = SX(408) - SMIN(AP_RING_D) - SX(AP_RING_GAP), H = SY(AP_GRID_H), gap = SMIN(6);
         const int32_t lh14 = lv_font_get_line_height(&font_text_14);
         const int32_t lh12 = lv_font_get_line_height(&font_text_12);
         const int32_t lhic = lv_font_get_line_height(&font_icon_16);
@@ -1168,7 +1224,7 @@ void buildAmberPlayer() {
         }
 
         ap_grid_empty = lv_label_create(panel_right);
-        lv_obj_set_size(ap_grid_empty, SX(408), lh12);
+        lv_obj_set_size(ap_grid_empty, W, lh12);
         lv_obj_set_pos(ap_grid_empty, SX(AP_R), SY(AP_GRID_Y) + (H - lh12) / 2);
         lv_label_set_long_mode(ap_grid_empty, LV_LABEL_LONG_DOT);
         lv_obj_set_style_text_align(ap_grid_empty, LV_TEXT_ALIGN_CENTER, 0);
@@ -1179,32 +1235,19 @@ void buildAmberPlayer() {
     }
 
     // ── Volume ──────────────────────────────────────────────────────────────
+    // The ring (ui_volume_ring.cpp) replaced the slider row. slider_vol and btn_mute
+    // are still created because updateUI() and the line-in/TV handlers dereference
+    // them without a null check; they stay hidden and off-canvas, and nothing
+    // touches them.
     btn_mute = roundBtn(panel_right, AMB_IC_VOL, &font_icon_24,
-                        AP_R - 4, AP_VOL_Y - 10, 28, ev_mute, false, AMB_TEXT3);
-
-    // Neutral fill, not gold: the canvas keeps one action colour, and volume is
-    // not the action on this screen.
-    // Narrowed to leave room for the readout the canvas puts at the end of the row.
-    slider_vol = amberSlider(panel_right, AP_R + 34, AP_VOL_Y, AP_RW - 34 - 40,
-                              AMB_TEXT_BRIGHT, ev_vol_slider);
-    // Only remote changes animate; a drag is gated on !dragging_vol.
-    lv_obj_set_style_anim_duration(slider_vol, VOL_GLIDE_MS, 0);
-
-    // Volume readout. Kept in step from the slider itself rather than from
-    // updateUI(), which only writes slider_vol and has no label for this.
-    lv_obj_t* lbl_vol = ambLabel(panel_right, &font_text_14, AMB_TEXT3, "--");
-    lv_obj_set_width(lbl_vol, SX(32));
-    lv_obj_set_style_text_align(lbl_vol, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_set_pos(lbl_vol, SX(AP_RIGHT - 32), SY(AP_VOL_Y - 6));
-    lv_obj_set_user_data(slider_vol, lbl_vol);
-    lv_obj_add_event_cb(slider_vol, [](lv_event_t* e) {
-        lv_obj_t* sl = (lv_obj_t*)lv_event_get_target(e);
-        lv_obj_t* l  = (lv_obj_t*)lv_obj_get_user_data(sl);
-        if (l) lv_label_set_text_fmt(l, "%d", (int)lv_slider_get_value(sl));
-    }, LV_EVENT_VALUE_CHANGED, NULL);
+                        AP_R, AP_RING_Y, 28, ev_mute, false, AMB_TEXT3);   // label child 0
+    park(btn_mute);
+    slider_vol = amberSlider(panel_right, AP_R, AP_RING_Y, AP_RW, AMB_TEXT_BRIGHT, ev_vol_slider);
+    park(slider_vol);
+    volumeRingCreate(panel_right, SX(AP_RIGHT), SY(AP_RING_Y));
 
     // ── Bottom row: battery and sleep timer (issues #165, #173) ─────────────
-    // The band under the volume row - from AP_BAND_Y (432) to the bottom edge, 58px on the 4" and 72 on the 7" - was
+    // The band under the grid and ring - from AP_BAND_Y (432) to the bottom edge, 58px on the 4" and 72 on the 7" - was
     // empty. Laid out like the time row: one thing on each edge of the column.
     //
     //   left   the selected speaker's battery, under the speaker icon. Hidden
