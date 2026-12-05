@@ -35,6 +35,10 @@ jobs:
           # person who owns rev3 hardware.
           - env: esp32_4inch_r3
             screen: 4inch-r3
+          # ESP32-P4 v1.x silicon (v1.0, v1.3). Same libs and clocks as esp32_4inch,
+          # built on its own so the v1.3 target is checked. Not released as an asset.
+          - env: esp32_4inch_v13
+            screen: 4inch-v13
           - env: esp32_7inch
             screen: 7inch
 

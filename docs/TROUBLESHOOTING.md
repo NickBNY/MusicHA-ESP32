@@ -107,6 +107,81 @@ the setting anyway. The check runs itself.
 
 ---
 
+## Which ESP32-P4 revision do I have
+
+The ESP32-P4 comes in two families that need different firmware: **v0.x / v1.x**
+(v1.0, v1.3) and **v3.x** (v3.0 to v3.2). Revision v1.3 is a supported target of
+the Arduino core this firmware is built on, and it runs the ordinary
+`firmware-4inch.bin` or `firmware-7inch.bin`.
+
+| Chip revision | 4-inch asset | 7-inch asset |
+|---|---|---|
+| v1.0, v1.3 (and other v0.x / v1.x) | `firmware-4inch.bin` | `firmware-7inch.bin` |
+| v3.x | `firmware-4inch-r3.bin` | none (no 7-inch rev3 build exists) |
+
+How to read it:
+
+- **esptool**: `esptool chip-id` prints `ESP32-P4 (revision v1.3)`.
+- **Serial log**: the `[CHIP]` line on the first lines of every boot, for example
+  ```
+  [CHIP] v1.3 cpu 360MHz (req 360) flash 80MHz psram 200MHz(cfg) libs v0.1..v1.99 hdr v0.0..open pre-rev3-build fit:ok
+  ```
+  `cpu` is the clock actually running, `req` the clock the build asked for,
+  `psram ...(cfg)` the compile-time setting (not a measurement), `libs` the
+  revision range the firmware libraries declare, and `hdr` the range in the
+  image header. `hdr ...open` is normal: this toolchain does not write a range,
+  so **the bootloader refuses nothing** and the two families are kept apart by
+  the checks below. `fit:` is `ok`, `outside range` (same family, runs anyway)
+  or `WRONG FAMILY`.
+
+What protects against the wrong image:
+
+- **Boot guard.** If the chip family does not match the image family, the panel
+  shows *Wrong firmware for this chip* with the chip version and the asset to
+  install, prints the same on the serial log every 30 seconds, and stays up. It
+  does not restart, so it cannot boot-loop, and it does not start Wi-Fi or
+  updates. A wrong-family image can still fault before the guard runs; the
+  guard covers the cases that get as far as `setup()`.
+- **Updates.** The updater picks the asset from the **chip revision** it reads
+  at run time, not from the build it is running, and offers none when no image
+  fits (a 7-inch on v3.x silicon). It reads *no build for this chip or screen*
+  in that case.
+
+### Clock speed (changed in this release)
+
+Pre-rev3 images (`firmware-4inch.bin`, `firmware-7inch.bin`) used to be built
+with `board_build.f_cpu = 400000000L`. v0.x / v1.x silicon runs at most 360 MHz
+(v1.3 datasheet), and the pre-rev3 libraries only accept 360/180/90 MHz, so the
+request was refused at boot and the chip stayed on its 360 MHz default. The
+build setting is now 360 MHz, so the configuration states what those chips ran.
+This was established by reading the shipped binary, not by measurement: the
+`cpu` field of the `[CHIP]` line on a real unit is the proof. The rev3 build
+requests 400 MHz explicitly.
+
+### What these changes do and do not fix
+
+Mitigated by evidence:
+- A wrong-family image is now detected (boot guard) and the updater no longer
+  offers one when the revision is readable.
+- The build configuration no longer asks v1.x silicon for an out-of-spec clock.
+
+Not fixed, and not knowable without a v1.3 board:
+- The logged crashes (`sdio_read`, `sdio_rx_buf`) are an assert in the
+  ESP-Hosted 2.12.3 SDIO receive path. That is independent of chip revision and
+  clock. Whether a given v1.3 unit's crashes are that one needs its coredump.
+- PSRAM and SDIO signal margins on a particular board.
+- Whether the unit has the wrong image installed.
+
+To confirm anything on a real v1.3 unit, capture:
+1. The first 12 lines of a boot log, including the `ESP-ROM:` and `rst:` lines.
+2. The `[CHIP]` line.
+3. The `[COREDUMP]` summary after a crash (task, PC, mcause, ra, `build :`).
+4. **Settings > General > Device > Recent restarts**, or the `[REBOOT]` lines.
+5. `esptool chip-id` output and which asset was flashed.
+6. Whether boot reaches `[WIFI] Connected`, and the co-processor version warning.
+7. The power supply used (a *Power dipped* entry points at the supply).
+
+---
 ## Black screen from the very first install (ESP32-P4 rev 3.x)
 
 If a brand-new 4" panel flashes and verifies without error but the screen and
@@ -147,7 +222,9 @@ rather than mixing parts.
 ### Updating
 
 OTA keeps the two apart automatically: a rev3 unit asks for
-`firmware-4inch-r3.bin` and will not accept the pre-rev3 asset.
+`firmware-4inch-r3.bin` and will not accept the pre-rev3 asset. The choice
+follows the chip revision read at run time, so even a pre-rev3 build running on
+rev3 silicon is steered to the rev3 image.
 
 The first release to carry `firmware-4inch-r3.bin` was the nightly
 `v2.3.2-nightly.5a1626c`. The Stable release v2.3.1 has no rev3 asset, so a
@@ -160,8 +237,10 @@ The 7" has no rev3 build yet. Its panel driver carries the same rev3 clock fix
 as the 4", but nobody has a rev3 7" to test it on, so there is no
 `esp32_7inch_r3` environment and no 7" rev3 asset.
 
-**Do not hand-install the wrong one.** It is not refused and it does not roll
-back by itself — recovery is a cable reinstall of the correct build.
+**Do not hand-install the wrong one.** The bootloader does not refuse it (the
+image header carries no revision range), and it does not roll back by itself.
+The boot guard only helps if the image gets as far as `setup()`; recovery is a
+cable reinstall of the correct build.
 
 ---
 
@@ -190,6 +269,26 @@ Points to check:
 - **Captive portals** (guest networks needing a web login) will not work.
 
 Credentials are saved in NVS and survive reboots and firmware updates.
+
+### If Wi-Fi does not connect, the panel restarts
+
+When Wi-Fi credentials are saved and the panel stays disconnected, it restarts
+itself so that a stuck radio or co-processor gets a clean start:
+
+- It waits **180 seconds** of continuous disconnect from boot, then shows
+  *Wi-Fi not connected, restarting in N s* for **10 seconds**, then restarts.
+  The notice is cancelled if Wi-Fi comes back.
+- **Never** without saved credentials (a new panel waiting for setup stays up),
+  never during a firmware update or while you are setting up Wi-Fi, and not
+  while the screen has been touched in the last 2 minutes.
+- At most **2 such restarts in 6 hours**. After that the panel stays up and
+  keeps retrying, and the status line reads *Network: Restart limit reached*,
+  so a router that is simply switched off does not cause endless restarts.
+- Recent restarts lists it as **Wi-Fi did not connect**.
+
+This is separate from the network supervisor's 15 minute restart below and does
+not use its 10 minute uptime floor, which would turn "restart" into a 10 minute
+wait.
 
 ### Mesh networks
 
@@ -368,6 +467,7 @@ Since v2.0.6 the panel keeps a record. **Settings → General → Device → Rec
 | **Power dipped** | The supply sagged. Try another USB power adapter or cable |
 | **Low memory (self-restart)** · **Low memory after reconnect** | The memory Wi-Fi needs ran low, and the panel restarted to recover |
 | **Wi-Fi did not reconnect** | Wi-Fi stayed down, and the panel restarted to try again |
+| **Wi-Fi did not connect** | Saved Wi-Fi never connected within 3 minutes, and the panel restarted (at most twice in 6 hours) |
 | **Update failed, recovered** | An update did not complete, and the panel restarted to recover |
 
 Everything else — **You restarted it**, **Firmware update**, **Powered on**, **USB connected** and the like — is expected. **USB connected** is what opening a serial monitor looks like.
@@ -384,7 +484,8 @@ If the coredump summary in the serial log looks like this:
 [COREDUMP]   mcause : 0x00000002   mtval : 0x00000000
 ```
 
-it is a **known crash in the Wi-Fi co-processor driver**, not in SonosESP's own
+it is a **known crash in the Wi-Fi co-processor driver** (the logged PC is the
+`panic_abort` path, which is a failed assert, not a hardware fault), not in SonosESP's own
 code ([#200](https://github.com/OpenSurface/SonosESP/issues/200),
 [#208](https://github.com/OpenSurface/SonosESP/issues/208)). `mcause 0x2` is an
 illegal instruction, which is how a failed assert ends on this chip, and a PC

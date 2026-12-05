@@ -12,6 +12,8 @@
 #include "net_guard.h"
 #include "net_supervisor_logic.h"
 #include "auto_update.h"
+#include "chip_rev_logic.h"
+#include <hal/efuse_hal.h>   // efuse_hal_chip_revision(): OTA asset follows the silicon
 #include "ui_theme.h"
 #include "lyrics.h"
 #include "position_estimate.h"
@@ -1093,11 +1095,17 @@ static void otaApplyRelease(int httpCode, const String& payload) {
             // so the legacy check cannot accidentally swallow a variant asset.
             //
             // The rev3 4" build (#203) is a THIRD asset, not a variant of the
-            // 4" one: its image header declares chip revisions 301..399 while
-            // the pre-rev3 build declares 1..199, and the bootloader enforces
-            // that for application images. Cross-installing is therefore not a
-            // cosmetic mistake - the app is refused and the panel goes dark
-            // until rollback brings the old slot back.
+            // 4" one: its libs target chip revisions 301..399 while the
+            // pre-rev3 build targets 1..199. The image header does not enforce
+            // that (this toolchain builds it open, 0..65535), so a wrong-family
+            // image is not refused by the bootloader; it faults early or stops
+            // at the boot guard. Cross-installing is not a cosmetic mistake.
+            //
+            // The asset is chosen by the SILICON when its revision is known, not
+            // by the running build, so a unit that somehow runs the wrong build
+            // is steered to the right one. v1.0 and v1.3 chips take
+            // firmware-4inch.bin; v3.x take firmware-4inch-r3.bin; there is no
+            // 7" build for v3.x (chiprev::otaAsset).
             //
             // The substring match is safe in both directions, for the same
             // reason the legacy check is: "firmware-4inch-r3.bin" does not
@@ -1108,17 +1116,15 @@ static void otaApplyRelease(int httpCode, const String& payload) {
             //
             // kAllowLegacy is FALSE on r3: every unsuffixed firmware.bin ever
             // published is a pre-rev3 4" build.
-            #if SCREEN_SIZE == 7
-                const char* kVariantAsset = "firmware-7inch.bin";
-                const bool  kAllowLegacy  = false;   // legacy asset is the 4" build
-            #elif !CONFIG_ESP32P4_SELECTS_REV_LESS_V3
-                const char* kVariantAsset = "firmware-4inch-r3.bin";
-                const bool  kAllowLegacy  = false;   // legacy asset is pre-rev3
+            #if CONFIG_ESP32P4_SELECTS_REV_LESS_V3
+                const bool kBuildRev3 = false;
             #else
-                const char* kVariantAsset = "firmware-4inch.bin";
-                const bool  kAllowLegacy  = true;
+                const bool kBuildRev3 = true;
             #endif
-
+            const chiprev::OtaAsset kPick =
+                chiprev::otaAsset(SCREEN_SIZE == 7, efuse_hal_chip_revision(), kBuildRev3);
+            const char* kVariantAsset = kPick.asset;
+            const bool  kAllowLegacy  = kPick.allowLegacy;   // legacy asset is the pre-rev3 4" build
             // Reset before scanning: on a release with no matching asset this otherwise
             // retains the URL from a previous check and the UI still offers to install it.
             download_url = "";
@@ -1126,7 +1132,7 @@ static void otaApplyRelease(int httpCode, const String& payload) {
             JsonArray assets = releaseObj["assets"];
             for (JsonObject asset : assets) {
                 String name = asset["name"].as<String>();
-                if (name.indexOf(kVariantAsset) >= 0) {
+                if (kVariantAsset[0] && name.indexOf(kVariantAsset) >= 0) {
                     download_url = asset["browser_download_url"].as<String>();
                     // Use HTTPS directly - ESP32-P4 supports it with WiFiClientSecure
                     break;  // exact variant match wins
@@ -1161,7 +1167,7 @@ static void otaApplyRelease(int httpCode, const String& payload) {
                 // Newer release exists but carries no asset this build can install —
                 // don't offer an Install button that would download nothing.
                 if (lbl_ota_status) {
-                    lv_label_set_text_fmt(lbl_ota_status, MDI_ALERT " v%s available, no build for this screen", latest_version.c_str());
+                    lv_label_set_text_fmt(lbl_ota_status, MDI_ALERT " v%s available, no build for this chip or screen", latest_version.c_str());
                     lv_obj_set_style_text_color(lbl_ota_status, COL_WARN, 0);
                 }
                 if (btn_install_update) {

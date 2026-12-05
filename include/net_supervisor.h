@@ -24,3 +24,6 @@ uint32_t netSupervisorRestarts();
 // "none", "clear latches", "wifi reconnect", "wifi cycle", "resolve speakers",
 // "restart sonos tasks" or "reboot".
 const char* netSupervisorLastAction();
+// Seconds left before a "Wi-Fi did not connect" restart, 0 when none is pending.
+// mainAppTask shows "Wi-Fi not connected, restarting in N s" while this is above 0.
+uint32_t netSupervisorWifiRestartSecs();

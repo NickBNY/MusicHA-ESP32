@@ -15,6 +15,9 @@
 #include "ui_boot_screen.h"
 #include <esp_flash.h>
 #include <esp_ota_ops.h>    // OTA trial-run validation
+#include <esp_app_format.h> // esp_image_header_t: the declared chip revision range
+#include <esp_partition.h>
+#include <esp_attr.h>
 #include <esp_core_dump.h>  // stored crash reporting
 #include <esp_system.h>   // esp_reset_reason()
 #include <hal/efuse_hal.h>  // efuse_hal_chip_revision() - silicon rev log (#203)
@@ -26,6 +29,7 @@
 #include "sonos_sync_logic.h"
 #include "net_supervisor_logic.h"
 #include "net_supervisor.h"
+#include "chip_rev_logic.h"
 #include "esphome_api.h"
 #include "favorites.h"
 #if SCREEN_SIZE == 7
@@ -227,6 +231,97 @@ static void logResetReason() {
     }
 }
 
+// ── Chip revision guard (#203) ──────────────────────────────────────────────
+// Kept in RTC memory across a reset (random after power-on, which is cleared
+// below). Set while the guard screen is being drawn: if display init aborts, the
+// next boot sees it and stays serial-only instead of resetting in a loop.
+static RTC_NOINIT_ATTR uint32_t s_chip_guard_marker;
+static const uint32_t CHIP_GUARD_MAGIC = 0x43474431u;   // "CGD1"
+
+// Revision range declared by the running image's header, read from flash. This
+// toolchain builds the header open (0..65535), which prints as "open".
+static void readImageRevRange(unsigned& minFull, unsigned& maxFull) {
+    minFull = 0;
+    maxFull = chiprev::REV_OPEN;
+    const esp_partition_t* part = esp_ota_get_running_partition();
+    esp_image_header_t hdr;
+    if (part && esp_partition_read(part, 0, &hdr, sizeof(hdr)) == ESP_OK &&
+        hdr.magic == ESP_IMAGE_HEADER_MAGIC) {
+        minFull = hdr.min_chip_rev_full;
+        maxFull = hdr.max_chip_rev_full;
+    }
+}
+
+// Wrong silicon family for this image. Never returns, never restarts: a reset
+// would only repeat it. Shows a message once if the display comes up.
+static void chipGuardHalt(unsigned chipRev) {
+    char have[12], want[24];
+    chiprev::formatRev(have, sizeof(have), chipRev);
+#if CONFIG_ESP32P4_SELECTS_REV_LESS_V3
+    snprintf(want, sizeof(want), "v0.x and v1.x");
+    const char* asset = "firmware-4inch-r3.bin";
+#else
+    snprintf(want, sizeof(want), "v3.x");
+    const char* asset = SCREEN_SIZE == 7 ? "none for the 7 inch panel" : "firmware-4inch.bin";
+#endif
+    const bool attempted = s_chip_guard_marker == CHIP_GUARD_MAGIC &&
+                           esp_reset_reason() != ESP_RST_POWERON;
+    if (!attempted) {
+        s_chip_guard_marker = CHIP_GUARD_MAGIC;
+        uiFontsInit();
+        lv_init();
+        if (display_init()) {
+            lv_obj_t* scr = lv_screen_active();
+            lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
+            lv_obj_t* title = lv_label_create(scr);
+            lv_obj_set_style_text_font(title, &font_text_32, 0);
+            lv_obj_set_style_text_color(title, lv_color_white(), 0);
+            lv_label_set_text(title, "Wrong firmware for this chip");
+            lv_obj_align(title, LV_ALIGN_CENTER, 0, -SY(60));
+            lv_obj_t* body = lv_label_create(scr);
+            lv_obj_set_width(body, DISPLAY_WIDTH - SX(80));
+            lv_obj_set_style_text_font(body, &font_text_20, 0);
+            lv_obj_set_style_text_color(body, lv_color_white(), 0);
+            lv_obj_set_style_text_align(body, LV_TEXT_ALIGN_CENTER, 0);
+            lv_label_set_text_fmt(body, "This chip is %s, this image is for %s.\nInstall %s from the release page.",
+                                  have, want, asset);
+            lv_obj_align(body, LV_ALIGN_CENTER, 0, SY(20));
+            lv_timer_handler();
+            display_set_brightness(brightness_level > 0 ? brightness_level : 100);
+            lv_timer_handler();
+        }
+        s_chip_guard_marker = 0;
+    }
+    for (;;) {
+        Serial.printf("[CHIP] Wrong firmware: chip %s, image for %s. Install %s\n", have, want, asset);
+        delay(30000);
+    }
+}
+
+// "Wi-Fi not connected, restarting in N s" on the top layer while the supervisor
+// counts down. mainAppTask only (LVGL is not thread-safe).
+static void wifiRestartNoticeTick() {
+    static lv_obj_t* notice = nullptr;
+    const uint32_t secs = netSupervisorWifiRestartSecs();
+    if (secs == 0) {
+        if (notice) { lv_obj_delete(notice); notice = nullptr; }
+        return;
+    }
+    if (!notice) {
+        notice = lv_label_create(lv_layer_top());
+        lv_obj_set_style_text_font(notice, &font_text_20, 0);
+        lv_obj_set_style_text_color(notice, COL_TEXT, 0);
+        lv_obj_set_style_bg_color(notice, COL_CARD, 0);
+        lv_obj_set_style_bg_opa(notice, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(notice, COL_WARN, 0);
+        lv_obj_set_style_border_width(notice, 2, 0);
+        lv_obj_set_style_radius(notice, SY(10), 0);
+        lv_obj_set_style_pad_all(notice, SY(10), 0);
+        lv_obj_align(notice, LV_ALIGN_BOTTOM_MID, 0, -SY(30));
+    }
+    lv_label_set_text_fmt(notice, "Wi-Fi not connected, restarting in %u s", (unsigned)secs);
+}
+
 void setup() {
     Serial.begin(SERIAL_BAUD_RATE);
     delay(500);
@@ -297,20 +392,34 @@ void setup() {
     //
     // The CONFIG_* values come from the board's chip_variant: esp32-p4 ->
     // esp32p4_es (declares v1.0..v1.99), esp32-p4_r3 -> esp32p4 (v3.1..v3.99).
-    {
-        const unsigned rev = efuse_hal_chip_revision();
-        Serial.printf("[CHIP] ESP32-P4 rev v%u.%u - image built for v%u.%u..v%u.%u (%s)\n",
-                      rev / 100, rev % 100,
-                      (unsigned)CONFIG_ESP32P4_REV_MIN_FULL / 100,
-                      (unsigned)CONFIG_ESP32P4_REV_MIN_FULL % 100,
-                      (unsigned)CONFIG_ESP32P4_REV_MAX_FULL / 100,
-                      (unsigned)CONFIG_ESP32P4_REV_MAX_FULL % 100,
+    // One line, one write: the USB-CDC link has crashed on log bursts (#164).
+    // cfg = compile-time setting of the libs, not a measurement. req = what
+    // F_CPU asked for; a request the chip family does not accept is dropped
+    // and cpu shows the clock actually running (the 400 vs 360 case).
+    const unsigned chip_rev = efuse_hal_chip_revision();
+    unsigned img_min = 0, img_max = chiprev::REV_OPEN;
+    readImageRevRange(img_min, img_max);
 #if CONFIG_ESP32P4_SELECTS_REV_LESS_V3
-                      "pre-rev3 build");
+    const bool build_rev3 = false;
 #else
-                      "rev3 build");
+    const bool build_rev3 = true;
 #endif
+    const chiprev::Fit chip_fit = chiprev::fit(chip_rev, build_rev3,
+                                               CONFIG_ESP32P4_REV_MIN_FULL, CONFIG_ESP32P4_REV_MAX_FULL);
+    {
+        char r[12], lo[12], hi[12], ilo[12], ihi[12];
+        chiprev::formatRev(r, sizeof(r), chip_rev);
+        chiprev::formatRev(lo, sizeof(lo), CONFIG_ESP32P4_REV_MIN_FULL);
+        chiprev::formatRev(hi, sizeof(hi), CONFIG_ESP32P4_REV_MAX_FULL);
+        chiprev::formatRev(ilo, sizeof(ilo), img_min);
+        chiprev::formatRev(ihi, sizeof(ihi), img_max);
+        Serial.printf("[CHIP] %s cpu %uMHz (req %lu) flash %luMHz psram %uMHz(cfg) libs %s..%s hdr %s..%s %s fit:%s\n",
+                      r, (unsigned)getCpuFrequencyMhz(), (unsigned long)(F_CPU / 1000000UL),
+                      (unsigned long)(ESP.getFlashChipSpeed() / 1000000UL),
+                      (unsigned)(CONFIG_SPIRAM_SPEED), lo, hi, ilo, ihi,
+                      build_rev3 ? "rev3-build" : "pre-rev3-build", chiprev::fitName(chip_fit));
     }
+    if (chip_fit == chiprev::FIT_WARN_OUT_OF_RANGE) Serial.println("[CHIP] Warning: revision outside the range this build declares, continuing");
 
     // Create network mutex to serialize WiFi access (prevents SDIO buffer overflow)
     network_mutex = xSemaphoreCreateMutex();
@@ -405,6 +514,14 @@ void setup() {
     // Brightness will be set after display_init() is called
     Serial.println("[DISPLAY] ESP32-P4 uses ST7701 backlight control (no PWM needed)");
 
+    // Wrong silicon family: stay up with a message, do not touch Wi-Fi or OTA.
+    // Here, not at the [CHIP] line, because the panel variant is read from NVS
+    // above and display_init() needs it. (A wrong-family image can also fault
+    // before setup() runs; this catches the ones that get this far.)
+    // Wrong silicon family: stay up with a message, do not touch Wi-Fi or OTA.
+    // (A wrong-family image can fault before setup(); this catches the rest.)
+    if (chip_fit == chiprev::FIT_REFUSE_FAMILY) chipGuardHalt(chip_rev);
+
     WiFi.mode(WIFI_STA);
     WiFi.setSleep(false);  // keep C6 radio always active — no modem sleep on mains-powered device
 
@@ -447,7 +564,10 @@ void setup() {
         tzset();
         Serial.printf("[NTP] Sync started, TZ=%s\n", CLOCK_ZONES[clock_tz_idx].name);
     } else {
-        Serial.println("\n[WIFI] Connection failed - will retry from settings");
+        if (ssid.length() > 0)
+            Serial.println("\n[WIFI] Connection failed - restarting if it stays down (limit 2 per 6 h)");
+        else
+            Serial.println("\n[WIFI] Not configured - set up Wi-Fi from settings");
     }
 
     // === Memory map logged once at boot (post-WiFi, pre-LVGL) ===
@@ -1082,6 +1202,7 @@ static void mainAppTask(void* param) {
             checkWiFiReconnect();
             sonosSyncTick();   // speaker/group refresh, daily selection + memory check
             netSupervisorTick();   // Wi-Fi and speaker health, repair ladder (no I/O here)
+            wifiRestartNoticeTick();   // "restarting in N s" notice while the supervisor counts down
             haTick();          // Home Assistant (ESPHome API); one flag read while off
             favoritesTick();   // Favorites row data, last-source write
             logHeapStatus();  // Periodic memory monitoring

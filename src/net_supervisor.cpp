@@ -61,6 +61,11 @@ static uint32_t s_prev_net_end = 0;
 static uint32_t s_art_since = 0, s_photo_since = 0, s_lyrics_since = 0;
 #define SUP_LYRICS_MAX_HOLD_MS 60000UL
 static const uint32_t LATCH_ART = 1, LATCH_PHOTO = 2, LATCH_LYRICS = 4;
+// Wi-Fi never connected: restart after a grace period (wifiBootDecide).
+static bool     s_have_creds = false;        // saved credentials exist (never restart without)
+static uint32_t s_wifi_down_since = 0;       // stamp() of when Wi-Fi went down, 0 = up
+static uint32_t s_wifi_last_look = 0;
+static volatile uint32_t s_wifi_restart_secs = 0;   // read by mainAppTask for the on-screen notice
 // DMA trend: three consecutive falling samples near the floor.
 static uint32_t s_dma_prev[3] = {0, 0, 0};
 // ── Gateway probe (one-shot task) ──────────────────────────────────────────
@@ -222,6 +227,38 @@ static void actReboot(uint32_t now) {
     vTaskDelay(pdMS_TO_TICKS(150));
     ESP.restart();
 }
+// Same quiesce as actReboot, with its own cause and no uptime floor (see wifiBootDecide).
+static void actWifiRestart(uint32_t now) {
+    if (ota_in_progress) return;
+    recordRestart(s_guard, now / 1000u);
+    rtcStore(s_guard);
+    rebootNoteCause(reboot_log::CAUSE_WIFI_NO_CONNECT);
+    Serial.println("[SUP] Restarting: Wi-Fi did not connect");
+    sonos.suspendTasks();
+    display_set_brightness(0);   // no blue flash while the panel resets
+    vTaskDelay(pdMS_TO_TICKS(150));
+    ESP.restart();
+}
+// Once a second while Wi-Fi is down. Nothing here touches LVGL; mainAppTask reads
+// netSupervisorWifiRestartSecs() and draws the notice.
+static void wifiBootTick(uint32_t now) {
+    if (s_wifi_last_look != 0 && !sonos_sync::elapsed(now, s_wifi_last_look, 1000)) return;
+    s_wifi_last_look = stamp(now);
+    if (WiFi.status() == WL_CONNECTED) {
+        s_wifi_down_since = 0;
+        s_wifi_restart_secs = 0;
+        if (!wifi_creds_need_save) s_have_creds = true;   // connected and persisted
+        return;
+    }
+    if (s_wifi_down_since == 0) s_wifi_down_since = stamp(now);
+    const uint32_t uptimeS = now / 1000u;
+    const WifiBootDecision d = wifiBootDecide(
+        s_have_creds, false, ota_in_progress, wifi_user_op_in_progress,
+        ageOf(now, s_wifi_down_since), sonos_sync::untouchedMs(now, last_touch_time),
+        MEM_REBOOT_IDLE_MS, s_guard, uptimeS);
+    s_wifi_restart_secs = (d.action == WB_COUNTDOWN) ? d.secondsLeft : 0;
+    if (d.action == WB_RESTART) actWifiRestart(now);
+}
 // Returns false when the rung was skipped and must not count as tried.
 static bool act(Rung r, uint32_t now, const Signals& s) {
     s_actions++;
@@ -257,13 +294,19 @@ void netSupervisorBegin() {
         s_guard.ageS  = s_rtc.ageS;
     }
     const reboot_log::Entry* last = reboot_log::at(rebootLogHistory(), 0);
-    s_banner = last && last->reason == reboot_log::RST_SW && last->cause == reboot_log::CAUSE_SUPERVISOR;
+    s_banner = last && last->reason == reboot_log::RST_SW &&
+               (last->cause == reboot_log::CAUSE_SUPERVISOR ||
+                last->cause == reboot_log::CAUSE_WIFI_NO_CONNECT);
     s_status = statusFor(CS_OK, s_banner, false);
     s_status_text = statusText(s_status);
     s_last_eval_ms = millis();
+    s_have_creds = wifiPrefs.getString(NVS_KEY_SSID, DEFAULT_WIFI_SSID).length() > 0;
+    // Not connected at boot: the clock for the grace period starts at boot (1 ms).
+    s_wifi_down_since = (WiFi.status() == WL_CONNECTED) ? 0 : 1;
 }
 void netSupervisorTick() {
     const uint32_t now = millis();
+    wifiBootTick(now);
     if (!sonos_sync::elapsed(now, s_last_eval_ms, SUP_EVAL_MS)) return;
     s_last_eval_ms = now;
     const Signals s = readSignals(now);
@@ -285,4 +328,5 @@ void netSupervisorTick() {
 const char* netSupervisorStatus()     { return s_status_text; }
 uint32_t    netSupervisorActions()    { return s_actions; }
 uint32_t    netSupervisorRestarts()   { return windowOpen(s_guard, millis() / 1000u) ? s_guard.count : 0; }
+uint32_t    netSupervisorWifiRestartSecs() { return s_wifi_restart_secs; }
 const char* netSupervisorLastAction() { return rungName(s_last_rung); }
