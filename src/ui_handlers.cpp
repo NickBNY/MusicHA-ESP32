@@ -4,6 +4,7 @@
  */
 
 #include "ui_common.h"
+#include "ui_idle.h"
 #include "reboot_log.h"
 #include "ui_icons.h"
 #include <vector>
@@ -2960,6 +2961,7 @@ static void playbackPositionTickCb(lv_timer_t*) {
 void playbackPositionInit(void) {
     static lv_timer_t* t = nullptr;
     if (!t) t = lv_timer_create(playbackPositionTickCb, PROGRESS_TICK_MS, nullptr);
+    ui_idle::attach(&t);   // paused while dimmed or on the clock screen (no-op if already attached)
 }
 
 // ============================================================================

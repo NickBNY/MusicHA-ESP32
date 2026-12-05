@@ -31,6 +31,7 @@
  */
 
 #include "ui_common.h"
+#include "ui_idle.h"
 #include "ui_battery.h"
 #include "lyrics.h"
 #include "ui_icons.h"
@@ -1011,6 +1012,7 @@ void buildAmberPlayer() {
                    SMIN(20), SMIN(8), SMIN(2), SMIN(6), true });
 
     ap_shelf_timer = lv_timer_create(shelfSwapCb, 200, nullptr);
+    ui_idle::attach(&ap_shelf_timer);   // paused while dimmed or on the clock screen
 
     // ── Right column header ─────────────────────────────────────────────────
     lv_obj_t* pill = lv_button_create(panel_right);
