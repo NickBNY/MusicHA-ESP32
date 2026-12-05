@@ -10,6 +10,7 @@
 #include "ui_sleep_button.h"
 #include "ui_common.h"
 #include "ui_fonts.h"
+#include "ui_text_cache.h"
 #include "ui_theme.h"
 #include "amber.h"
 #include "amber_battery_icons.h"   // AMB_ST_SLEEP
@@ -30,9 +31,6 @@ static lv_timer_t* s_timer = nullptr;
 
 // All no-ops when nothing changed. LVGL invalidates on a same-value style or
 // text write, and this runs every second whether or not a timer is armed.
-static void setText(lv_obj_t* o, const char* t) {
-    if (o && strcmp(lv_label_get_text(o), t) != 0) lv_label_set_text(o, t);
-}
 
 static void setColor(lv_obj_t* o, lv_color_t c) {
     if (!o) return;
@@ -49,7 +47,7 @@ static void refresh(const SleepBtn& b) {
         char txt[16];
         if (armed) snprintf(txt, sizeof(txt), "%d min", sleep_timer::minutesLeft(left));
         else       snprintf(txt, sizeof(txt), "Sleep");
-        setText(b.lbl, txt);
+        ui_text::setTextIfChanged(b.lbl, txt);
     }
 
     // Amber is the flat theme: it has its own warm surfaces. The others sit on

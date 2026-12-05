@@ -31,6 +31,7 @@
 #include "amber.h"
 #include "ui_settings_card.h"
 #include "ui_idle.h"
+#include "ui_text_cache.h"
 
 // ── Frame geometry, 800x480 design space ────────────────────────────────────
 #define SB_RAIL_W     216
@@ -68,9 +69,7 @@ static lv_timer_t* sb_dock_timer = nullptr;
 // identical, and the dock refreshes twice a second whether or not anything changed.
 // Comparing first turns a steady dock into zero redraws.
 static void setIfChanged(lv_obj_t* label, const char* text) {
-    const char* cur = lv_label_get_text(label);
-    if (cur && strcmp(cur, text) == 0) return;
-    lv_label_set_text(label, text);
+    ui_text::setTextIfChanged(label, text);
 }
 
 static void sbDockWrite(SbDock& d) {

@@ -13,6 +13,7 @@
 #include "config.h"
 #include "ui_common.h"
 #include "ui_fonts.h"
+#include "ui_text_cache.h"
 #include "amber.h"
 #include "amber_battery_icons.h"
 
@@ -102,9 +103,6 @@ static void setColor(lv_obj_t* o, lv_color_t c) {
     lv_obj_set_style_text_color(o, c, 0);
 }
 
-static void setText(lv_obj_t* o, const char* t) {
-    if (strcmp(lv_label_get_text(o), t) != 0) lv_label_set_text(o, t);
-}
 
 // Keep the room name out from under the badge. While the badge shows, narrow
 // the name to stop short of it; when it hides, give the width back. Only rows
@@ -145,12 +143,12 @@ static void refresh(const Badge& b) {
     }
     setHidden(b.box, false);
 
-    setText(b.glyph, glyphText(battery::glyphFor(v)));
+    ui_text::setTextIfChanged(b.glyph, glyphText(battery::glyphFor(v)));
     char num[8];
     if (v.stale || v.level < 0) snprintf(num, sizeof(num), "--");
     else if (b.compact)         snprintf(num, sizeof(num), "%d", v.level);
     else                        snprintf(num, sizeof(num), "%d%%", v.level);
-    setText(b.num, num);
+    ui_text::setTextIfChanged(b.num, num);
 
     const lv_color_t c = toneColor(battery::toneFor(v));
     setColor(b.glyph, c);

@@ -17,6 +17,7 @@
 #include "net_guard.h"
 #include "clock_screen.h"
 #include "clock_face.h"
+#include "ui_text_cache.h"
 #include "nocturne.h"
 
 LV_FONT_DECLARE(lv_font_weathericons_80);
@@ -591,10 +592,10 @@ static void clock_tick_cb(lv_timer_t* /*timer*/) {
         char h2[2] = { time_str[1], 0 };
         char m1[2] = { time_str[3], 0 };
         char m2[2] = { time_str[4], 0 };
-        lv_label_set_text(sb_digit[0], h1);
-        lv_label_set_text(sb_digit[1], h2);
-        lv_label_set_text(sb_digit[2], m1);
-        lv_label_set_text(sb_digit[3], m2);
+        ui_text::setTextIfChanged(sb_digit[0], h1);
+        ui_text::setTextIfChanged(sb_digit[1], h2);
+        ui_text::setTextIfChanged(sb_digit[2], m1);
+        ui_text::setTextIfChanged(sb_digit[3], m2);
 
         // The font carries digits only — no space glyph — so blanking the leading
         // zero with " " drew a tofu box. Hide the whole cell instead, and shift the
@@ -606,7 +607,7 @@ static void clock_tick_cb(lv_timer_t* /*timer*/) {
             sb_lead_hidden = hide_lead;
             standbyReflow(hide_lead);
         }
-        if (sb_date) lv_label_set_text(sb_date, date_str);
+        if (sb_date) ui_text::setTextIfChanged(sb_date, date_str);
 
         // Track the artwork colour as it changes between tracks.
         static uint32_t sb_last_colour = 0xFFFFFFFF;

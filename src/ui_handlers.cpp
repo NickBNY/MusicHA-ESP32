@@ -5,6 +5,7 @@
 
 #include "ui_common.h"
 #include "ui_idle.h"
+#include "ui_text_cache.h"
 #include "reboot_log.h"
 #include "ui_icons.h"
 #include <vector>
@@ -2926,14 +2927,13 @@ static void refreshPlaybackPosition(SonosDevice* d) {
         // got that by trimming a leading "0:" off the speaker's own string.
         if (el >= 3600) snprintf(buf, sizeof(buf), "%d:%02d:%02d", el / 3600, (el / 60) % 60, el % 60);
         else            snprintf(buf, sizeof(buf), "%d:%02d", el / 60, el % 60);
-        if (strcmp(lv_label_get_text(lbl_time), buf) != 0) lv_label_set_text(lbl_time, buf);
+        ui_text::setTextIfChanged(lbl_time, buf);
 
         // Remaining as a negative countdown: -M:SS (Apple Music / Spotify style)
         int rem = d->durationSeconds - el;
         if (rem < 0) rem = 0;
         snprintf(buf, sizeof(buf), "-%d:%02d", rem / 60, rem % 60);
-        if (strcmp(lv_label_get_text(lbl_time_remaining), buf) != 0)
-            lv_label_set_text(lbl_time_remaining, buf);
+        ui_text::setTextIfChanged(lbl_time_remaining, buf);
 
         if (!dragging_prog) {
             const int32_t v = (int32_t)(((int64_t)pos_ms * PROGRESS_SLIDER_MAX)
@@ -3087,7 +3087,7 @@ void updateUI() {
     if (d->durationSeconds <= 0) {
         String t = s_relTime;
         if (t.startsWith("0:")) t = t.substring(2);
-        lv_label_set_text(lbl_time, t.c_str());
+        ui_text::setTextIfChanged(lbl_time, t.c_str());
     }
 
     // Progress bar, time labels and lyric timing. Called here so a poll shows

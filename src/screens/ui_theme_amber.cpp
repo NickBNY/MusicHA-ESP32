@@ -32,6 +32,7 @@
 
 #include "ui_common.h"
 #include "ui_idle.h"
+#include "ui_text_cache.h"
 #include "ui_battery.h"
 #include "lyrics.h"
 #include "ui_icons.h"
@@ -279,9 +280,9 @@ static void apClockPaint(ApClock& c) {
     struct tm t;
     if (!getLocalTime(&t, 0)) {
         if (c.last_min != -1) {              // only repaint on the transition
-            lv_label_set_text(c.time, "--:--");
-            if (c.ampm) lv_label_set_text(c.ampm, "");
-            if (c.date) lv_label_set_text(c.date, "WAITING FOR TIME");
+            ui_text::setTextIfChanged(c.time, "--:--");
+            if (c.ampm) ui_text::setTextIfChanged(c.ampm, "");
+            if (c.date) ui_text::setTextIfChanged(c.date, "WAITING FOR TIME");
             c.last_min = -1;
             c.last_day = -1;
         }
@@ -298,14 +299,14 @@ static void apClockPaint(ApClock& c) {
         // 12h drops the leading zero - "9:05", not "09:05". 24h keeps it, since
         // a 24-hour clock without it reads as a typo.
         const char* shown = (clock_12h && buf[0] == '0') ? buf + 1 : buf;
-        lv_label_set_text(c.time, shown);
+        ui_text::setTextIfChanged(c.time, shown);
 
         if (c.ampm) {
             if (clock_12h) {
                 strftime(buf, sizeof(buf), "%p", &t);
-                lv_label_set_text(c.ampm, buf);
+                ui_text::setTextIfChanged(c.ampm, buf);
             } else {
-                lv_label_set_text(c.ampm, "");
+                ui_text::setTextIfChanged(c.ampm, "");
             }
         }
     }
@@ -316,7 +317,7 @@ static void apClockPaint(ApClock& c) {
         // whole string is uppercased in place - same as amberFaceTick().
         strftime(buf, sizeof(buf), "%A %d %B", &t);
         for (char* p = buf; *p; p++) *p = (char)toupper((unsigned char)*p);
-        lv_label_set_text(c.date, buf);
+        ui_text::setTextIfChanged(c.date, buf);
     }
 
     // ── Weather ─────────────────────────────────────────────────────────────
@@ -339,11 +340,11 @@ static void apClockPaint(ApClock& c) {
                 // Weather-Icons codepoints at U+F0xx, which live in a different
                 // font entirely - pairing the two renders a tofu box. It also
                 // keeps the player's sky icon identical to the Amber screensaver.
-                lv_label_set_text(c.wx_icon, amberSky(clock_wx_wmo));
+                ui_text::setTextIfChanged(c.wx_icon, amberSky(clock_wx_wmo));
                 // Bare degree, no C/F suffix: clock_wx_temp is already in the unit
                 // the user picked (Open-Meteo is queried with it), and the Amber
                 // face prints "18°" the same way.
-                lv_label_set_text_fmt(c.wx_temp, "%d°", clock_wx_temp);
+                ui_text::setTextFmtIfChanged(c.wx_temp, "%d°", clock_wx_temp);
             }
         }
     }
@@ -412,9 +413,9 @@ static void gridSync(void) {
         if (it.src == 'F') { title = fs[it.idx].title; sub = fs[it.idx].sub; }
         else               { title = rs[it.idx].title; sub = rs[it.idx].sub; }
         t.src = it.src; t.idx = it.idx; t.key = it.key;
-        lv_label_set_text(t.title, title);
-        lv_label_set_text(t.icon, it.type == 'S' ? AMB_IC_RADIO : it.type == 'A' ? AMB_IC_MUSIC : AMB_IC_STAR);
-        lv_label_set_text(t.sub, sub);
+        ui_text::setTextIfChanged(t.title, title);
+        ui_text::setTextIfChanged(t.icon, it.type == 'S' ? AMB_IC_RADIO : it.type == 'A' ? AMB_IC_MUSIC : AMB_IC_STAR);
+        ui_text::setTextIfChanged(t.sub, sub);
         lv_obj_set_hidden(t.card, false);
     }
     if (ap_grid_empty) lv_obj_set_hidden(ap_grid_empty, n > 0);
