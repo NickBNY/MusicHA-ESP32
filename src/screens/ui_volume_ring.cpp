@@ -154,19 +154,13 @@ void refreshMembers(uint32_t now, bool force) {
     refreshName();
 }
 
-// Feeds one target's feedback machine with what the speaker reports. `confirmed`
-// is the controller's own "write reached the speaker" signal.
-void feedUpdate(vring::RingFeedback& fb, int t, uint32_t now, bool confirmed) {
+// Feeds one target's feedback machine from the controller's per-target state
+// and the speaker's own reading. An unreadable target is never confirmed.
+void feedUpdate(vring::RingFeedback& fb, int t, uint32_t now) {
     bool known = false;
-    int  obs = observed(t, known);
-    if (fb.mode == vring::RingFeedback::PENDING && fb.kind == vring::RingFeedback::VOLUME &&
-        (confirmed || !known)) {
-        // The controller confirmed, or this speaker's volume cannot be read back
-        // (only the selected speaker is polled): accept the written value.
-        obs = fb.target;
-        known = true;
-    }
-    fb.update(now, obs, known);
+    const int obs = observed(t, known);
+    const int ctrl = (int)uiso::volumeState(targetIndex(t));
+    vring::feedStep(fb, now, ctrl, obs, known);
 }
 
 void paint(uint32_t now) {
@@ -268,11 +262,10 @@ void tick(uint32_t now) {
     if (R.touching) R.cycle.touch(now);
     if (R.cycle.tick(now)) refreshName();
 
-    const bool ctrl_ok = uiso::volumeState() == uiso::VS_CONFIRMED;   // also polls the fallback machine
     const int cur = R.cycle.current();
     for (int t = vring::TargetCycle::GROUP; t < R.count; t++) {
         vring::RingFeedback& fb = R.set.at(t);
-        if (t == cur || fb.mode != vring::RingFeedback::IDLE) feedUpdate(fb, t, now, t == cur && ctrl_ok);
+        if (t == cur || fb.mode != vring::RingFeedback::IDLE) feedUpdate(fb, t, now);
     }
     if (R.mute_fb.mode != vring::RingFeedback::IDLE) {
         R.mute_fb.update(now, uiso::isMuted(uiso::selectedIndex()) ? 1 : 0, true);

@@ -36,15 +36,16 @@ arithmetic and host-tested logic only.
 8. Group button: the header Groups chip becomes a button with a count badge opening the Rooms
    overlay in GROUP mode. Rows toggle membership off-thread with pending -> confirmed/failed. The
    selected speaker's row is locked. An "Advanced groups" footer keeps the old screen reachable.
-9. Adapter: `src/screens/ui_sonos_adapter.h/.cpp`, namespace `uiso`, built on existing
-   SonosController methods. Each new contract method (`groupMembers`, `groupVolume`,
-   `setGroupVolume`, `deviceVolume`, `setDeviceVolume(idx, v)`, `volumeState`,
-   `requestVolumeRefresh`) is detected with a C++17 `std::void_t` trait and used through
-   `if constexpr` when present, so the parallel SonosController change merges without UI edits.
-   Fallback `volumeState` uses `vring::VolConfirm` against the observed volume. Volume of
-   non-selected devices is a discovery placeholder, so `deviceVolumeKnown(idx)` is false for them in
-   the fallback and the ring shows `--` until the user sets it.
-
+9. Adapter: `src/screens/ui_sonos_adapter.h/.cpp`, namespace `uiso`, maps one to one onto the
+   SonosController volume pipeline (`groupMembers`, `groupVolume`, `setGroupVolume`,
+   `deviceVolume`, `setDeviceVolume(idx, v)`, `volumeState(idx)`, `requestVolumeRefresh`).
+   A member target writes that speaker only (RenderingControl on the speaker); the group target
+   writes the group volume. `deviceVolume(idx)` is -1 while a grouped speaker has not been read,
+   which the ring treats as unreadable. Confirmation is per target: `vring::feedStep` accepts the
+   controller's CONFIRMED only when the speaker's own reading is available, ends at once on the
+   controller's FAILED, and otherwise times out to FAILED after `VOL_TIMEOUT_MS`. An unreadable
+   target is never shown as CONFIRMED. The ring calls `requestVolumeRefresh()` on release and on
+   every centre-tap cycle.
 ## A. Top clock block (art square, SMIN)
 
 x 0, y 0, w SMIN(344) = 344 / 430, h SMIN(96) = 96 / 120. Background AMB_BG at LV_OPA_70,
@@ -114,8 +115,8 @@ only while PENDING, which `VolConfirm` ends within 6000 ms.
    with no wait, plus a glow on the active arc end (`glow()`).
 2. Pending (PENDING, from release until the speaker confirms): thin spinner sweep on the ring
    (`spinnerDeg`, 1200 ms per turn) and the centre number pulsing (`pulse`, 600 ms triangle). The
-   confirmation comes from `uiso::volumeState()` (pending/confirmed/failed in the Sonos API
-   contract), or the `VolConfirm` fallback inside the adapter.
+   confirmation comes from `uiso::volumeState(idx)` (pending/confirmed/failed per target) combined
+   with the speaker's own reading in `vring::feedStep`.
 3. Confirmed (CONFIRMED): ring flash fading over `action_fb::CONFIRMED_MS` (700 ms, `flash`) and the
    number settles on the speaker's own reading.
 4. Failed (FAILED, `action_fb::FAILED_MS` 1800 ms hold): shake (`shakeDx`, 320 ms, +/-4 design px

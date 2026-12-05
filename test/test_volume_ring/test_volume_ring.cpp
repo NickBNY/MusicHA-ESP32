@@ -374,6 +374,44 @@ void test_fb_set_clamps_out_of_range_target(void) {
     s.at(-9).release(0, 10);
     TEST_ASSERT_EQUAL_INT(RingFeedback::PENDING, s.at(TargetCycle::GROUP).mode);
 }
+void test_feedstep_unreadable_target_is_never_confirmed() {
+    RingFeedback fb;
+    fb.release(1000, 40);
+    // Controller says CONFIRMED but there is no reading: must not turn green.
+    feedStep(fb, 1100, VolConfirm::CONFIRMED, 0, false);
+    TEST_ASSERT_EQUAL_INT(RingFeedback::PENDING, fb.mode);
+    feedStep(fb, 1000 + VOL_TIMEOUT_MS, VolConfirm::PENDING, 0, false);
+    TEST_ASSERT_EQUAL_INT(RingFeedback::FAILED, fb.mode);
+}
+void test_feedstep_confirms_when_controller_read_back() {
+    RingFeedback fb;
+    fb.release(1000, 40);
+    feedStep(fb, 1100, VolConfirm::PENDING, 20, true);
+    TEST_ASSERT_EQUAL_INT(RingFeedback::PENDING, fb.mode);
+    feedStep(fb, 1200, VolConfirm::CONFIRMED, 41, true);
+    TEST_ASSERT_EQUAL_INT(RingFeedback::CONFIRMED, fb.mode);
+    TEST_ASSERT_EQUAL_INT(40, fb.shown);
+}
+void test_feedstep_controller_failure_ends_pending_at_once() {
+    RingFeedback fb;
+    fb.release(1000, 40);
+    feedStep(fb, 1500, VolConfirm::FAILED, 25, true);
+    TEST_ASSERT_EQUAL_INT(RingFeedback::FAILED, fb.mode);
+    TEST_ASSERT_EQUAL_INT(25, fb.shown);   // snaps back to the speaker's reading
+}
+void test_feedstep_member_write_leaves_other_targets_alone() {
+    FeedbackSet set;
+    set.at(1).release(1000, 70);                       // member 1 written
+    // Group and member 0 stay idle while member 1 goes through the controller states.
+    feedStep(set.at(-1), 1100, VolConfirm::CONFIRMED, 55, true);
+    feedStep(set.at(0),  1100, VolConfirm::CONFIRMED, 30, true);
+    feedStep(set.at(1),  1200, VolConfirm::CONFIRMED, 70, true);
+    TEST_ASSERT_EQUAL_INT(RingFeedback::IDLE, set.at(-1).mode);
+    TEST_ASSERT_EQUAL_INT(RingFeedback::IDLE, set.at(0).mode);
+    TEST_ASSERT_EQUAL_INT(RingFeedback::CONFIRMED, set.at(1).mode);
+    TEST_ASSERT_EQUAL_INT(55, set.at(-1).shown);       // idle targets follow their own reading
+    TEST_ASSERT_EQUAL_INT(30, set.at(0).shown);
+}
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_fb_drag_shows_value_at_once);
@@ -426,5 +464,9 @@ int main(int, char**) {
     RUN_TEST(test_volconfirm_new_target_restarts_wait);
     RUN_TEST(test_volconfirm_survives_millis_wrap);
     RUN_TEST(test_volconfirm_reset);
+    RUN_TEST(test_feedstep_unreadable_target_is_never_confirmed);
+    RUN_TEST(test_feedstep_confirms_when_controller_read_back);
+    RUN_TEST(test_feedstep_controller_failure_ends_pending_at_once);
+    RUN_TEST(test_feedstep_member_write_leaves_other_targets_alone);
     return UNITY_END();
 }

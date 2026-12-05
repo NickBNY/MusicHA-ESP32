@@ -3,10 +3,8 @@
  * Adapter between the Amber player widgets (volume ring, group picker) and
  * SonosController. The UI only talks to this namespace.
  *
- * Built on the SonosController methods that exist today. Each method of the newer
- * group/volume contract (groupMembers, groupVolume, setGroupVolume, deviceVolume,
- * volumeState, requestVolumeRefresh) is detected at compile time and used when the
- * controller has it, so landing that change needs no UI edit.
+ * Volume calls map one to one onto the SonosController volume pipeline: a member
+ * target writes that speaker only, the group target writes the group volume.
  *
  * Indices are SonosController device indices. Call everything except join(),
  * leave() and refreshTopology() from the LVGL task; those three block on the
@@ -27,12 +25,13 @@ void groupLabel(char* buf, size_t n);
 int  groupVolume();
 void setGroupVolume(int v);
 int  deviceVolume(int idx);
+// False when the speaker's own volume has not been read yet.
 bool deviceVolumeKnown(int idx);
 void setDeviceVolume(int idx, int v);
 bool isMuted(int idx);
 void setMute(bool mute);
-// Whether the last volume write has reached the speaker.
-VolState volumeState();
+// Where a volume write stands. idx -1 is the group target.
+VolState volumeState(int idx);
 void requestVolumeRefresh();
 int  selectedIndex();       // the speaker the player controls, -1 if none
 int  coordinatorIndex();    // coordinator of the selected speaker's group, -1 if none

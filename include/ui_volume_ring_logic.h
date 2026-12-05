@@ -243,6 +243,22 @@ struct RingFeedback {
     // The active arc end glows while the finger is on it or the write is in flight.
     bool glow() const { return mode == DRAG || mode == PENDING; }
 };
+// Advances one target's feedback from the controller's per-target state. `ctrl` is
+// a VolConfirm::Phase value (the controller's volumeState for that target).
+// CONFIRMED is accepted only when the speaker's own reading is available
+// (known), so a target that cannot be read back never shows a false success; it
+// ends in FAILED at VOL_TIMEOUT_MS instead. A controller FAILED ends it at once.
+inline RingFeedback::Mode feedStep(RingFeedback& fb, uint32_t now, int ctrl, int observed, bool known) {
+    if (fb.mode == RingFeedback::PENDING && fb.kind == RingFeedback::VOLUME) {
+        if (ctrl == VolConfirm::CONFIRMED && known) {
+            observed = fb.target;              // the controller read the speaker back
+        } else if (ctrl == VolConfirm::FAILED) {
+            fb.conf.ph = VolConfirm::FAILED;
+            fb.conf.t_phase = now;
+        }
+    }
+    return fb.update(now, observed, known);
+}
 // One RingFeedback per target so a tap-cycled speaker keeps its own pending or
 // confirmed state. Slot 0 is the group, slot k+1 is member k.
 struct FeedbackSet {
