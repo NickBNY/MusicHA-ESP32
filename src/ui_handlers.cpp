@@ -3027,18 +3027,28 @@ void updateUI() {
             // clearLyrics(). Setting the flag here stops the old task before clear.
             lyrics_abort_requested = true;
             clearLyrics();
-            // requestLyrics() returns false if the previous task is still running
-            // (e.g. blocked inside http.GET() with up to 10s timeout). In that case
-            // we do NOT update lyrics_last_track — the condition fires again next
-            // frame until the old task exits and requestLyrics() can safely spawn.
-            // This prevents TCB/stack reuse while the old task is alive, which would
-            // permanently leak ~32KB of TLS DMA buffers per rapid track change.
-            if (requestLyrics(s_artist, s_track, d->durationSeconds)) {
+            // Dimmed panel or clock screensaver: nobody can see the lyrics, and the
+            // fetch is a TLS session plus a task. Remember the track as handled and
+            // flag it; ui_idle::tick() resets lyrics_last_track on wake so the fetch
+            // happens once the panel is back. Both are written on the LVGL task only.
+            if (ui_idle::idle()) {
                 lyrics_last_track = lyrics_key;
-            } else if (!lyrics_fetching) {
-                // Task not running and spawn failed (e.g. empty artist for podcast/audiobook,
-                // buffer not initialised). Accept "no lyrics" to avoid a per-frame retry loop.
-                lyrics_last_track = lyrics_key;
+                lyrics_deferred = true;
+            } else {
+                lyrics_deferred = false;
+                // requestLyrics() returns false if the previous task is still running
+                // (e.g. blocked inside http.GET() with up to 10s timeout). In that case
+                // we do NOT update lyrics_last_track — the condition fires again next
+                // frame until the old task exits and requestLyrics() can safely spawn.
+                // This prevents TCB/stack reuse while the old task is alive, which would
+                // permanently leak ~32KB of TLS DMA buffers per rapid track change.
+                if (requestLyrics(s_artist, s_track, d->durationSeconds)) {
+                    lyrics_last_track = lyrics_key;
+                } else if (!lyrics_fetching) {
+                    // Task not running and spawn failed (e.g. empty artist for podcast/audiobook,
+                    // buffer not initialised). Accept "no lyrics" to avoid a per-frame retry loop.
+                    lyrics_last_track = lyrics_key;
+                }
             }
         } else {
             lyrics_last_track = lyrics_key;

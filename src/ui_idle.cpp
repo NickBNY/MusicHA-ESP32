@@ -32,6 +32,13 @@ void attach(lv_timer_t** slot) {
 
 void tick() {
     const bool now_idle = idle();
+    // Back awake with a lyrics fetch skipped while idle: forget the remembered track
+    // so updateUI() sees it as new and fetches once. Tested before the edge check so
+    // a dim-and-wake inside one pass cannot strand the flag. LVGL task only.
+    if (!now_idle && lyrics_deferred) {
+        lyrics_last_track = "";
+        lyrics_deferred = false;
+    }
     if (now_idle == s_was_idle) return;
     s_was_idle = now_idle;
     for (int i = 0; i < s_count; i++) {

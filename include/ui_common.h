@@ -209,6 +209,7 @@ extern uint16_t *art_buffer;
 extern uint16_t *art_temp_buffer;
 extern String last_art_url, pending_art_url;
 extern String lyrics_last_track;
+extern bool lyrics_deferred;   // fetch skipped while idle; ui_idle::tick() clears it on wake (LVGL task only)
 extern volatile bool art_ready;
 extern volatile bool art_show_placeholder;
 extern SemaphoreHandle_t art_mutex;
