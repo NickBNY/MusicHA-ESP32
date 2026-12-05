@@ -105,13 +105,13 @@ inline bool subInformative(const char* sub) {
     return strcmp(b, "favorite") != 0 && strcmp(b, "radio") != 0;
 }
 inline bool validType(char t) { return t == 'A' || t == 'F' || t == 'S'; }
-inline bool validPlay(char p) { return p == 'C' || p == 'P' || p == 'U'; }
+inline bool validPlay(char p) { return p == 'C' || p == 'P' || p == 'U' || p == 'X'; }
 // Types are duplicates of each other when equal or when either is the generic F.
 inline bool typesCompatible(char a, char b) { return a == b || a == 'F' || b == 'F'; }
 // ── Entry ────────────────────────────────────────────────────────────────────
 struct Entry {
     char type = 'F';          // A album, F favourite/other, S station
-    char play = 'U';          // C container, P playlist, U uri
+    char play = 'U';          // C container, P playlist, U uri, X Plex reference (plex:<kind>:<id>)
     char title[TITLE_MAX] = {0};
     char sub[SUB_MAX]     = {0};
     char uri[URI_MAX]     = {0};
@@ -195,7 +195,13 @@ private:
     static void merge(Entry& m, const Entry& old) {
         if (m.type == 'F' && old.type != 'F') m.type = old.type;
         if (!subInformative(m.sub) && subInformative(old.sub)) memcpy(m.sub, old.sub, sizeof(m.sub));
-        if (!m.hasMeta() && old.hasMeta()) {
+        // A Plex reference (X) has no metadata, so the rule below would let a track the
+        // observer saw (play U, a URL that can carry a token) replace it. Keep the reference.
+        if (old.play == 'X' && m.play == 'U') {
+            m.play = old.play;
+            memcpy(m.uri, old.uri, sizeof(m.uri));
+            memcpy(m.meta, old.meta, sizeof(m.meta));
+        } else if (!m.hasMeta() && old.hasMeta()) {
             m.play = old.play;
             memcpy(m.uri, old.uri, sizeof(m.uri));
             memcpy(m.meta, old.meta, sizeof(m.meta));

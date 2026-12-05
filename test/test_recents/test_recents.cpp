@@ -396,6 +396,47 @@ void test_keys(void) {
     TEST_ASSERT_FALSE(subInformative("radio"));
     TEST_ASSERT_FALSE(subInformative(""));
 }
+// -- Plex reference (play kind X) --------------------------------------------
+void test_play_kind_x_accepted_and_unknown_rejected(void) {
+    Entry e;
+    TEST_ASSERT_TRUE(makeEntry(e, 'A', 'X', "Example Album", "Example Artist", "plex:album:201"));
+    TEST_ASSERT_EQUAL_CHAR('X', e.play);
+    TEST_ASSERT_FALSE(makeEntry(e, 'A', 'Z', "Example Album", "x", "plex:album:201"));
+    TEST_ASSERT_FALSE(makeEntry(e, 'A', 'x', "Example Album", "x", "plex:album:201"));
+}
+void test_x_survives_serialize_and_parse(void) {
+    Ring r;
+    r.push(mk('A', 'X', "Example Album", "Example Artist", "plex:album:201"));
+    char buf[512];
+    serialize(r, buf, sizeof(buf));
+    Ring back;
+    TEST_ASSERT_EQUAL_INT(1, parse(buf, back));
+    TEST_ASSERT_EQUAL_CHAR('X', back.at(0).play);
+    TEST_ASSERT_EQUAL_STRING("plex:album:201", back.at(0).uri);
+}
+void test_observed_u_does_not_replace_x(void) {
+    Ring r;
+    r.push(mk('A', 'X', "Example Album", "Example Artist", "plex:album:201"));
+    r.push(mk('F', 'U', "Example Album", "", "http://192.0.2.10:32400/library/parts/9/1/file.mp3"));
+    TEST_ASSERT_EQUAL_INT(1, r.count());
+    TEST_ASSERT_EQUAL_CHAR('X', r.at(0).play);
+    TEST_ASSERT_EQUAL_STRING("plex:album:201", r.at(0).uri);
+    TEST_ASSERT_EQUAL_STRING("Example Artist", r.at(0).sub);
+    // The reverse order: a newer reference does replace an older observed entry.
+    Ring q;
+    q.push(mk('F', 'U', "Example Album", "", "http://192.0.2.10:32400/library/parts/9/1/file.mp3"));
+    q.push(mk('A', 'X', "Example Album", "Example Artist", "plex:album:201"));
+    TEST_ASSERT_EQUAL_INT(1, q.count());
+    TEST_ASSERT_EQUAL_CHAR('X', q.at(0).play);
+}
+void test_u_over_c_without_meta_is_unchanged_by_x_guard(void) {
+    Ring r;
+    r.push(mk('A', 'C', "Rumours", "Fleetwood Mac", "x-rincon-cpcontainer:r1", "<DIDL/>"));
+    r.push(mk('F', 'U', "Rumours", "", "x-sonosapi-stream:zz"));
+    TEST_ASSERT_EQUAL_INT(1, r.count());
+    TEST_ASSERT_EQUAL_CHAR('C', r.at(0).play);   // the existing payload rule still applies
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_dedup_by_uri);
@@ -430,5 +471,9 @@ int main(int, char**) {
     RUN_TEST(test_write_gate_failed_write_retries_after_gap);
     RUN_TEST(test_write_gate_millis_wraparound);
     RUN_TEST(test_keys);
+    RUN_TEST(test_play_kind_x_accepted_and_unknown_rejected);
+    RUN_TEST(test_x_survives_serialize_and_parse);
+    RUN_TEST(test_observed_u_does_not_replace_x);
+    RUN_TEST(test_u_over_c_without_meta_is_unchanged_by_x_guard);
     return UNITY_END();
 }
