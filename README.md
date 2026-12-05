@@ -32,7 +32,9 @@ A wall-mount or desktop remote for Sonos speakers: album art, synced lyrics, ful
 - **Full transport control** — play and pause, skip, previous, shuffle, repeat, volume and mute
 - **Complete library browsing** — every source the speaker exposes, not a fixed list. See [Music sources](#music-sources)
 - **Multi-room** — switch between Sonos zones, with live indicators showing which rooms are playing
-- **Speaker groups** — create and break groups from the panel
+- **Speaker groups**: create and break groups from the panel. The Groups button at the top of the Amber player opens a group picker: tap a speaker to add or remove it
+- **Volume ring**: drag around the ring on the Amber player to set the volume. Tap its middle to step through the group and each speaker in it, with the speaker's name shown. Each change shows whether the speaker confirmed it (spinner, then a flash; a shake and *Speaker did not respond* on failure)
+- **Plex**: play music from a Plex Media Server on your network, from **Settings → General → Plex**. Touching the album art opens Sources, Plex included
 - **Remembers your speakers** — the last room or group you picked is stored on the panel and restored at boot. The speaker list refreshes itself after boot and every 4 hours, only while the panel is idle, and a panel that knows no speakers scans again every 10 minutes
 - **Favorites on the player** — the Amber player shows your top 6 Sonos Favorites under Play/Pause, and tapping the album art opens the full Favorites list
 - **Line-in and TV audio** — dedicated screens when a soundbar is on TV input or a device is on analogue line-in
@@ -47,6 +49,7 @@ A wall-mount or desktop remote for Sonos speakers: album art, synced lyrics, ful
 - **Queue and Rooms as overlays** — both open over the player instead of replacing it, so the transport stays reachable
 - **Per-speaker volume** — adjust the selected room from the Speakers list or the Rooms overlay
 - **Battery levels** — Move and Roam show their charge in the Speakers, Groups and Rooms lists and at the bottom of the Amber player: green from 50%, yellow below that, red and blinking under 20%
+- **Clock, date and weather on the player**: shown above the artwork on the Amber player while music plays, and a **Wi-Fi indicator** with signal bars at the top right
 - **Weather** — current conditions and a 6-hour forecast from [Open-Meteo](https://open-meteo.com/), no API key. The Imperial setting shows °F with wind in mph; Metric shows °C with km/h
 - **Auto-dim** — configurable idle timeout and dimmed brightness, down to 1% on the 4″. While the clock screensaver is up, a new track no longer lights the screen
 
@@ -55,6 +58,11 @@ A wall-mount or desktop remote for Sonos speakers: album art, synced lyrics, ful
 - **Two panel sizes, one codebase** — 4″ and 7″ build from the same source, with type and spacing scaling to the panel rather than being authored twice
 - **OTA updates** — install new firmware from the panel, on Stable or Nightly channels, with resumable downloads. **Auto-update** is on by default: the panel checks the NickBNY/MusicHA-ESP32 releases once a day and installs a newer **Stable** release after it has been idle for 5 minutes. On the Nightly channel it still checks and offers the update, but you install it yourself. Switch it off under **Settings → Update → Install updates automatically**
 - **Browser installer** — flash over USB from Chrome, Edge or Opera; no toolchain required
+- **Network supervisor and Wi-Fi restart**: repairs a lost network in steps, gentlest first. With saved credentials, a panel that stays off Wi-Fi for 180 s restarts after a 10 s countdown, at most twice in 6 hours
+- **ESP32-P4 v1.3**: supported with its own build target (`esp32_4inch_v13`) and a boot check that refuses an image for the wrong chip family
+- **Lighter when idle**: timers pause while dimmed or on the clock, polling slows when nothing plays, and the screen redraws at up to 30 FPS
+- **Optional UPnP events**: off by default; build with `-DSONOS_EVENTS_DEFAULT_ON=1` to turn them on
+- **Anonymous stats**: on by default: the firmware version and screen size are sent once at startup to the upstream project's counter. Switch at **Settings → General → Anonymous stats**
 - **Restart history** — **Settings → General** lists the last eight restarts and why each happened, so a panel that restarted overnight can say why. See [Troubleshooting](docs/TROUBLESHOOTING.md#the-panel-restarted-on-its-own)
 
 ## Music sources
@@ -171,6 +179,10 @@ pio run -e esp32_7inch -t upload      # 7" board
 Once installed, the panel updates itself: **Settings → Firmware Update → Check for
 Updates**. Choose Stable or Nightly in the channel dropdown; the device selects the
 correct build for its own panel.
+
+Panels follow the releases of this repository. A release is offered only when its
+version is strictly higher than the running one (2.5.0 is offered to 2.4.1). To
+publish one, see [Publishing a release](docs/guide/updates.md#publishing-a-release-so-panels-pick-it-up).
 
 Interrupted downloads resume rather than restarting. If a transfer stalls, the panel
 reconnects and continues from the byte it reached, so an unreliable connection no

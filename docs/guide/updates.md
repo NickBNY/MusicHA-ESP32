@@ -47,17 +47,17 @@ the switch.
 
 ### Publishing a release so panels pick it up
 
-The current version is 2.4.1 (`FIRMWARE_VERSION` in `include/ui_common.h`).
+The current version is 2.5.0 (`FIRMWARE_VERSION` in `include/ui_common.h`).
 A panel offers an update only when the latest release in `NickBNY/MusicHA-ESP32`
-has a strictly higher version, for example 2.4.2 or 2.5.0. A re-published 2.4.1
-or a lower version is never offered.
+has a strictly higher version, for example 2.5.1 or 2.6.0. A re-published 2.5.0
+or a lower version is never offered. Panels on 2.4.1 are offered 2.5.0.
 
 `.github/workflows/auto-release.yml` builds and publishes the release:
 
 1. Change the version in three places and keep them equal: `version.json`,
    `FIRMWARE_VERSION` in `include/ui_common.h` and `"version"` in each
-   `web-installer/manifest-*.json`. The workflow stops before publishing if they
-   differ.
+   `web-installer/manifest-*.json`. `python scripts/bump_version.py 2.5.1` edits
+   all of them. The workflow stops before publishing if they differ.
 2. Commit and push to `main`. The workflow runs when `version.json` changes on
    `main`. It needs no secrets other than the built-in `GITHUB_TOKEN`.
 3. It builds the three screen variants and creates the release `v<version>`
@@ -65,6 +65,12 @@ or a lower version is never offered.
    as assets. It skips the build if that release already exists.
 4. Panels find it on their next daily check, or at **Settings → Firmware
    Update → Check for Updates**.
+5. The workflow fills the release body with GitHub's generated notes. To use
+   the hand-written notes instead, replace the body afterwards, for example
+   `gh release edit v2.5.0 --notes-file docs/RELEASE_NOTES_2.5.0.md`.
+
+A release must be the repository's **latest** release (not a draft and not a
+pre-release) and carry the asset for each screen, or panels will not find it.
 
 If `main` is protected, merge the version change through a pull request. The
 workflow runs after the merge. The workflow declares `contents: write`
