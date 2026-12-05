@@ -465,6 +465,11 @@ public:
     // Task handles for stack monitoring
     TaskHandle_t getNetworkTaskHandle() { return networkTaskHandle; }
     TaskHandle_t getPollingTaskHandle() { return pollingTaskHandle; }
+    // Ends an idle back-off wait early: stamps lastActivityMs and wakes the polling
+    // task. Call when a command is dequeued or the panel wakes. Task context only
+    // (never from an ISR); safe when the polling task does not exist.
+    void pollNudge();
+    volatile uint32_t lastActivityMs = 0;   // millis() | 1 of the last nudge; 0 = none
     
     // Error handling
     void handleNetworkError(const char* message);

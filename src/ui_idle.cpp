@@ -41,6 +41,7 @@ void tick() {
     }
     if (now_idle == s_was_idle) return;
     s_was_idle = now_idle;
+    if (!now_idle) sonos.pollNudge();   // wake edge: next poll cycle starts now, at the normal cadence
     for (int i = 0; i < s_count; i++) {
         lv_timer_t* t = *s_slots[i];
         if (now_idle) {

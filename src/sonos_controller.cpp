@@ -11,6 +11,8 @@
 #include "config.h"
 #include "ui_network_guard.h"
 #include "net_guard.h"
+#include "poll_policy.h"     // idle back-off decision under host test (test/test_poll_policy)
+#include "ui_idle.h"
 #include <HTTPClient.h>
 #include <esp_task_wdt.h>   // waitForQueueToFill() feeds the UI task watchdog
 #include "lvgl.h"
@@ -2498,12 +2500,27 @@ void SonosController::networkTaskFunction(void* param) {
 
         ctrl->volumePump();   // volume is not behind the FIFO and its slow commands
         if (xQueueReceive(ctrl->commandQueue, &cmd, pdMS_TO_TICKS(20))) {
+            ctrl->pollNudge();   // a command means the user is here: restore the normal poll cadence
             ctrl->processCommand(&cmd);
         }
         vTaskDelay(pdMS_TO_TICKS(5));
     }
 }
 
+void SonosController::pollNudge() {
+    lastActivityMs = millis() | 1;   // |1 keeps 0 reserved for "no activity yet"
+    TaskHandle_t h = pollingTaskHandle;   // copy: the task can be torn down across OTA
+    if (h) xTaskNotifyGive(h);
+}
+// Inputs for poll_policy, sampled on the polling task.
+static poll_policy::Inputs pollInputs(SonosController* ctrl, SonosDevice* dev) {
+    poll_policy::Inputs in;
+    in.playing        = dev && dev->isPlaying;
+    in.panelIdle      = ui_idle::idle();
+    in.nowMs          = millis();
+    in.lastActivityMs = ctrl->lastActivityMs;
+    return in;
+}
 void SonosController::pollingTaskFunction(void* param) {
     SonosController* ctrl = (SonosController*)param;
     uint32_t tick = 0;
@@ -2550,6 +2567,17 @@ void SonosController::pollingTaskFunction(void* param) {
             reconnectTick = 0;
         }
 
+        // Idle back-off (include/poll_policy.h): only when nothing is playing, the panel
+        // is dimmed or on the clock screen, and no command or wake for ACTIVITY_GRACE_MS.
+        // Otherwise every path below is the pre-existing one.
+        const bool idle_backoff = poll_policy::backoff(pollInputs(ctrl, dev));
+        {
+            static bool s_was_backoff = false;
+            if (idle_backoff != s_was_backoff) {
+                s_was_backoff = idle_backoff;
+                DMA_LOG("[POLL] idle back-off %s\n", idle_backoff ? "start" : "stop");
+            }
+        }
         if (dev && dev->connected) {
             // ── Per-cycle DMA snapshot ────────────────────────────────────────────
             // Log DMA at the START of every poll cycle (before any SOAP fires).
@@ -2684,6 +2712,13 @@ void SonosController::pollingTaskFunction(void* param) {
             }
             // ─────────────────────────────────────────────────────────────────────
 
+            if (idle_backoff) {
+                // Idle: one GetTransportInfo; GetPositionInfo only if it says playing
+                // (a start from another app). Everything after this block is unchanged.
+                ctrl->updatePlaybackState();
+                if (dev->isPlaying) ctrl->updateTrackInfo();
+                ctrl->volumePump();
+            } else {
             // Track info every cycle for instant updates when changing sources
             ctrl->updateTrackInfo();
             ctrl->volumePump();   // between the two mandatory SOAPs
@@ -2713,6 +2748,7 @@ void SonosController::pollingTaskFunction(void* param) {
             }
 
             ctrl->updatePlaybackState();
+            }   // !idle_backoff
 
             // ── On-demand queue window fetch ──────────────────────────────────────
             // Placed here (after both mandatory SOAPs, BEFORE mid-cycle guard) so
@@ -2881,7 +2917,12 @@ void SonosController::pollingTaskFunction(void* param) {
             tick++;
         }
 
-        vTaskDelay(pdMS_TO_TICKS(POLL_BASE_INTERVAL_MS));
+        if (poll_policy::backoff(pollInputs(ctrl, dev))) {
+            // Idle wait; pollNudge() ends it early (command dequeued, screen woke).
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(poll_policy::IDLE_MS));
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(POLL_BASE_INTERVAL_MS));
+        }
     }
 }
 
