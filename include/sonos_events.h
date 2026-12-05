@@ -36,3 +36,4 @@ const char* sonosEventsStateText(SonosEventsState s);
 // Every wanted subscription is active and unexpired. The volume poll slows down
 // while this holds.
 bool sonosEventsHealthy();
+uint32_t sonosEventsStackFree();   // DEBUG_DMA_TELEMETRY only: min free stack bytes, 0 if not running

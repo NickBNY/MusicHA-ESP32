@@ -192,6 +192,10 @@ void haAddress(char* buf, size_t n) {
 }
 
 bool haClientSubscribed() { return s_subscribed; }
+#if DEBUG_DMA_TELEMETRY
+static TaskHandle_t s_ha_task = nullptr;
+uint32_t haTaskStackFree() { return (s_task_alive && s_ha_task) ? uxTaskGetStackHighWaterMark(s_ha_task) : 0; }
+#endif
 uint32_t haShedEvents()   { return s_shed_events; }
 uint32_t haTxDeferrals()  { return s_tx_deferrals; }
 
@@ -681,6 +685,9 @@ static bool startTask(uint32_t now) {
     s_task_alive   = true;
     TaskHandle_t h = xTaskCreateStaticPinnedToCore(haTask, "HA", HA_TASK_STACK_BYTES / sizeof(StackType_t),
                                                    NULL, 1, s_stack, &s_tcb, 1);
+#if DEBUG_DMA_TELEMETRY
+    s_ha_task = h;
+#endif
     if (!h) {
         s_task_alive = false;
         s_block      = nullptr;

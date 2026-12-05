@@ -33,6 +33,12 @@
 #include "esphome_api.h"
 #include "favorites.h"
 #include "ui_idle.h"
+#include "touch_driver.h"
+#include "sonos_events.h"
+#if DEBUG_DMA_TELEMETRY
+#include "telemetry.h"
+#include "src/misc/lv_timer_private.h"   // lv_timer_t::period, for the timer census below
+#endif
 #if SCREEN_SIZE == 7
 #include "../lib/jd9165_lcd/jd9165_panels.h"
 #endif
@@ -1025,7 +1031,49 @@ void logHeapStatus() {
     DMA_LOG("Net:%d ", sonos.getNetworkTaskHandle() ? uxTaskGetStackHighWaterMark(sonos.getNetworkTaskHandle()) : 0);
     DMA_LOG("Poll:%d ", sonos.getPollingTaskHandle() ? uxTaskGetStackHighWaterMark(sonos.getPollingTaskHandle()) : 0);
     DMA_LOG("ClkBg:%d ", clockBgTaskHandle ? uxTaskGetStackHighWaterMark(clockBgTaskHandle) : 0);
-    DMA_LOG("Lyrics:%d bytes free\n", lyricsTaskHandle ? uxTaskGetStackHighWaterMark(lyricsTaskHandle) : 0);
+    DMA_LOG("Lyrics:%d ", lyricsTaskHandle ? uxTaskGetStackHighWaterMark(lyricsTaskHandle) : 0);
+    DMA_LOG("Touch:%u HA:%u Evt:%u bytes free\n", (unsigned)touch_stack_free(),
+            (unsigned)haTaskStackFree(), (unsigned)sonosEventsStackFree());
+#if DEBUG_DMA_TELEMETRY
+    // Rates over the interval since the previous report, reported per minute, then the
+    // counters restart. This function runs on mainAppTask, the LVGL task, so walking the
+    // LVGL timer list below is allowed here.
+    {
+        static uint32_t s_prev_report_ms = 0;
+        const uint32_t now_ms = millis();
+        uint32_t el = (uint32_t)(now_ms - s_prev_report_ms);   // wrap-safe
+        if (el == 0) el = 1;
+        s_prev_report_ms = now_ms;
+        const uint32_t fl = telemetry::flushes.exchange(0, std::memory_order_relaxed);
+        telemetry::lastFlushesPerMin = (uint32_t)(((uint64_t)fl * 60000u) / el);
+        Serial.printf("[PERF] flushes/min:%u", (unsigned)telemetry::lastFlushesPerMin);
+        uint32_t soap_total = 0;
+        const int used = telemetry::soapUsed.load(std::memory_order_acquire);
+        for (int i = 0; i < telemetry::kMaxActions && i < used; i++) {
+            if (!telemetry::soapReady[i].load(std::memory_order_acquire)) continue;
+            const uint32_t c = telemetry::soapCount[i].exchange(0, std::memory_order_relaxed);
+            soap_total += c;
+            if (c) Serial.printf(" %s:%u", telemetry::soapName[i],
+                                 (unsigned)(((uint64_t)c * 60000u) / el));
+        }
+        const uint32_t ov = telemetry::soapOverflow.exchange(0, std::memory_order_relaxed);
+        soap_total += ov;
+        telemetry::lastSoapPerMin = (uint32_t)(((uint64_t)soap_total * 60000u) / el);
+        Serial.printf(" soap/min:%u (unnamed:%u)\n", (unsigned)telemetry::lastSoapPerMin, (unsigned)ov);
+        Serial.printf("[PERF] DMA min:%uKB largest:%uKB\n",
+                      (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_DMA) / 1024),
+                      (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_DMA) / 1024));
+        // Timer census: how many LVGL timers exist, how many are paused, shortest period.
+        uint32_t n_timers = 0, n_paused = 0, shortest = 0xFFFFFFFFu;
+        for (lv_timer_t* t = lv_timer_get_next(NULL); t; t = lv_timer_get_next(t)) {
+            n_timers++;
+            if (lv_timer_get_paused(t)) { n_paused++; continue; }
+            if (t->period < shortest) shortest = t->period;
+        }
+        Serial.printf("[PERF] lv_timers:%u paused:%u shortest_active:%ums\n", (unsigned)n_timers,
+                      (unsigned)n_paused, (unsigned)(shortest == 0xFFFFFFFFu ? 0 : shortest));
+    }
+#endif
 
     // Warn if heap or DMA is getting low
     if (free_heap < 50000) {

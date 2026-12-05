@@ -13,6 +13,7 @@
 #include "net_guard.h"
 #include "poll_policy.h"     // idle back-off decision under host test (test/test_poll_policy)
 #include "ui_idle.h"
+#include "telemetry.h"
 #include <HTTPClient.h>
 #include <esp_task_wdt.h>   // waitForQueueToFill() feeds the UI task watchdog
 #include "lvgl.h"
@@ -233,6 +234,9 @@ String SonosController::sendSOAP(const char* service, const char* action, const 
 String SonosController::sendSOAP(SonosDevice* dev, const char* service, const char* action,
                                  const char* args, int* out_code, uint32_t mutexTimeoutMs) {
     if (!dev) return "";
+#if DEBUG_DMA_TELEMETRY
+    telemetry::noteSoap(action);
+#endif
 
     // Validate args size to prevent buffer overflow. The envelope wrapper below is
     // ~285 bytes including the service and action names, so the limit is sized to

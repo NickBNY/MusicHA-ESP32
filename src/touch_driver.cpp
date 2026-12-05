@@ -147,6 +147,10 @@ static volatile bool    t_wake    = false;   // a press needs the screen woken (
 
 static lv_indev_t* indev = NULL;
 
+#if DEBUG_DMA_TELEMETRY
+static TaskHandle_t s_touch_task = nullptr;
+uint32_t touch_stack_free(void) { return s_touch_task ? uxTaskGetStackHighWaterMark(s_touch_task) : 0; }
+#endif
 static void touchSamplerTask(void*) {
     for (;;) {
         int32_t x, y;
@@ -202,8 +206,13 @@ bool touch_init(void) {
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, touch_read);
 
+#if DEBUG_DMA_TELEMETRY
+    BaseType_t ok = xTaskCreatePinnedToCore(touchSamplerTask, "Touch", TOUCH_TASK_STACK, NULL,
+                                            TOUCH_TASK_PRIORITY, &s_touch_task, TOUCH_TASK_CORE);
+#else
     BaseType_t ok = xTaskCreatePinnedToCore(touchSamplerTask, "Touch", TOUCH_TASK_STACK, NULL,
                                             TOUCH_TASK_PRIORITY, NULL, TOUCH_TASK_CORE);
+#endif
     if (ok != pdPASS) {
         // Not fatal: without the sampler nothing ever sets t_down, so say so
         // loudly rather than leaving a dead touchscreen looking like a hang.

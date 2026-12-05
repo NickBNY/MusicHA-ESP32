@@ -42,6 +42,7 @@ void haSnapshotTick(bool subscribed, bool debug);       // once per haTick()
 
 // esphome_api.cpp
 bool haClientSubscribed();
+uint32_t haTaskStackFree();     // DEBUG_DMA_TELEMETRY only: min free stack bytes, 0 if not running
 bool haPublishSnapshot(const esphome::HaSnapshot& s);   // zero-wait hand-over
 uint32_t haShedEvents();
 uint32_t haTxDeferrals();

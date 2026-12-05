@@ -89,6 +89,9 @@ static const char* kStateText[] = {
 SonosEventsState sonosEventsState() { return s_task_alive ? s_state : SEV_OFF; }
 const char* sonosEventsStateText(SonosEventsState s) { return kStateText[s <= SEV_SHED ? s : SEV_OFF]; }
 bool sonosEventsHealthy() { return s_task_alive && s_healthy; }
+#if DEBUG_DMA_TELEMETRY
+uint32_t sonosEventsStackFree() { return (s_task_alive && s_handle) ? uxTaskGetStackHighWaterMark(s_handle) : 0; }
+#endif
 void sonosEventsResync(SonosEventsResync reason) {
     if (s_task_alive) s_resync = (uint8_t)reason + 1;
 }

@@ -1,6 +1,7 @@
 #include "display_driver.h"
 #include "config.h"
 #include "screenshot.h"
+#include "telemetry.h"
 
 // Defined in ui_globals.cpp, loaded from NVS in setup() before display_init().
 // Declared here rather than pulling in ui_common.h, which would drag the whole
@@ -275,6 +276,9 @@ void display_flush(lv_display_t *disp_drv, const lv_area_t *area, uint8_t *px_ma
         return;
     }
 
+#if DEBUG_DMA_TELEMETRY
+    telemetry::noteFlush();
+#endif
     // Grab the frame for a pending screenshot before it is rotated: px_map is
     // the landscape frame LVGL drew, rotate_buf is the portrait panel version
     // which would come out sideways. No-op unless one has been requested.
