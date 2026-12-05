@@ -202,6 +202,7 @@ void SonosController::selectDevice(int index) {
         currentDeviceIndex = index;
         devices[index].connected = true;
         sleepPollNow = true;   // the sleep timer reading was for the old room (issue #173)
+        pollNudge();           // the cadence state described the old room: read transport now
         // The group target belonged to the old selection. Drop it and read the new
         // room's volumes at the next pump pass.
         if (volTargetLocked()) {
