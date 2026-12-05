@@ -14,28 +14,47 @@ int indexOf(const SonosDevice* d) {
     for (int i = 0; i < cnt; i++) if (sonos.getDevice(i) == d) return i;
     return -1;
 }
+// Group snapshot for the LVGL task: the controller is asked at most once per
+// SNAP_TTL_MS (one 50 ms deviceMutex wait at worst), however many callers ask.
+constexpr uint32_t SNAP_TTL_MS = 400;
+struct GroupSnap {
+    int      n = 0;
+    int      idx[MAX_SONOS_DEVICES] = {0};
+    uint32_t at = 0;
+    bool     valid = false;
+};
+GroupSnap g_snap;
+const GroupSnap& snap() {
+    const uint32_t now = millis();
+    if (!g_snap.valid || (uint32_t)(now - g_snap.at) >= SNAP_TTL_MS) {
+        g_snap.n = sonos.groupMembers(g_snap.idx, MAX_SONOS_DEVICES);
+        if (g_snap.n < 0) g_snap.n = 0;
+        g_snap.at = now;
+        g_snap.valid = true;
+    }
+    return g_snap;
+}
 }  // namespace
 int selectedIndex() { return indexOf(sonos.getCurrentDevice()); }
+// Coordinator first, so index 0 of the snapshot is the coordinator.
 int coordinatorIndex() {
-    SonosDevice* cur = sonos.getCurrentDevice();
-    if (!cur) return -1;
-    return indexOf(sonos.groupCoordinatorFor(cur));
+    const GroupSnap& g = snap();
+    return g.n > 0 ? g.idx[0] : -1;
 }
 bool isMember(int idx) {
-    const int coord = coordinatorIndex();
-    if (coord < 0 || idx < 0) return false;
-    SonosDevice* cur = sonos.getCurrentDevice();
-    if (!sonos.isInMultiSpeakerGroup(cur)) return idx == selectedIndex();
-    return sonos.isDeviceInGroup(idx, coord);
+    if (idx < 0) return false;
+    const GroupSnap& g = snap();
+    for (int i = 0; i < g.n; i++) if (g.idx[i] == idx) return true;
+    return false;
 }
 int members(int out[], int max) {
     if (!out || max <= 0) return 0;
-    return sonos.groupMembers(out, max);
+    const GroupSnap& g = snap();
+    const int n = g.n < max ? g.n : max;
+    for (int i = 0; i < n; i++) out[i] = g.idx[i];
+    return n;
 }
-int count() {
-    int tmp[MAX_SONOS_DEVICES];
-    return members(tmp, MAX_SONOS_DEVICES);
-}
+int count() { return snap().n; }
 bool name(int idx, char* buf, size_t n) {
     if (!buf || n == 0) return false;
     buf[0] = '\0';
@@ -76,7 +95,9 @@ void setMute(bool mute) { sonos.setMute(mute); }
 VolState volumeState(int idx) { return (VolState)(int)sonos.volumeState(idx); }
 void requestVolumeRefresh() { sonos.requestVolumeRefresh(); }
 bool join(int idx) {
-    const int coord = coordinatorIndex();
+    // Off the LVGL task: read the controller, never the LVGL-task snapshot.
+    SonosDevice* cur = sonos.getCurrentDevice();
+    const int coord = cur ? indexOf(sonos.groupCoordinatorFor(cur)) : -1;
     if (coord < 0 || idx < 0 || idx == coord) return false;
     return sonos.joinGroupCascade(idx, coord) > 0;
 }

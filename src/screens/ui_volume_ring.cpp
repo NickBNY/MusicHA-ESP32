@@ -55,6 +55,7 @@ struct Ring {
     lv_obj_t* err = nullptr;
     lv_obj_t* mute = nullptr;
     lv_obj_t* mute_ico = nullptr;
+    lv_obj_t* mute_hint = nullptr;
     lv_timer_t* timer = nullptr;
 
     int32_t d = 0, arcw = 0, pad = 0, base_x = 0, dot_d = 0;
@@ -249,7 +250,16 @@ void paint(uint32_t now) {
     }
 
     // ── Mute button ─────────────────────────────────────────────────────────
+    // Mute has no per-room call: it acts on the group, so it is disabled while the
+    // ring is cycled to one speaker.
+    const bool mute_ok = (t == vring::TargetCycle::GROUP);
+    if (mute_ok == lv_obj_has_state(R.mute, LV_STATE_DISABLED)) {
+        if (mute_ok) lv_obj_remove_state(R.mute, LV_STATE_DISABLED);
+        else         lv_obj_add_state(R.mute, LV_STATE_DISABLED);
+    }
+    setHidden(R.mute_hint, mute_ok);
     lv_color_t mcol = muted ? AMB_ACCENT : AMB_TEXT2;
+    if (!mute_ok) mcol = AMB_TEXT3;
     if (R.mute_fb.mode == vring::RingFeedback::PENDING)        mcol = AMB_ACCENT;
     else if (R.mute_fb.mode == vring::RingFeedback::CONFIRMED) mcol = lv_color_mix(AMB_LIVE, muted ? AMB_ACCENT : AMB_TEXT2, R.mute_fb.flash(now));
     else if (R.mute_fb.mode == vring::RingFeedback::FAILED)    mcol = AMB_TEXT3;
@@ -488,6 +498,10 @@ lv_obj_t* volumeRingCreate(lv_obj_t* parent, int x_right, int y_top) {
     lv_obj_set_style_text_color(R.mute_ico, AMB_TEXT2, 0);
     lv_obj_center(R.mute_ico);
 
+    R.mute_hint = ambLabel(R.root, &font_text_12, AMB_TEXT3, "Mute: group only");
+    lv_obj_align_to(R.mute_hint, R.mute, LV_ALIGN_OUT_BOTTOM_MID, 0, SMIN(2));
+    lv_obj_set_clickable(R.mute_hint, false);
+    lv_obj_set_hidden(R.mute_hint, true);
     R.timer = lv_timer_create(ringTick, TICK_IDLE_MS, nullptr);
     tick(nowMs());
     return R.root;
