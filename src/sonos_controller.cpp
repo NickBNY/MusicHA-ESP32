@@ -4,6 +4,7 @@
  */
 
 #include "sonos_controller.h"
+#include "sonos_events_config.h"
 #include "battery.h"
 #include "sleep_timer.h"      // format/parse under host test (test/test_sleep_timer)
 #include "sonos_topology.h"   // parser under host test (test/test_topology)
@@ -131,7 +132,9 @@ void SonosController::begin() {
     commandQueue = xQueueCreate(SONOS_CMD_QUEUE_SIZE, sizeof(CommandRequest_t));
     uiUpdateQueue = xQueueCreate(SONOS_UI_QUEUE_SIZE, sizeof(UIUpdate_t));
     prefs.begin("sonos", false);
-    Serial.println("[SONOS] SonosController initialized");
+    // Cached here, on the caller's task: the events task never reads NVS.
+    eventsOn = prefs.getBool(SONOS_EVT_NVS_KEY, SONOS_EVENTS_DEFAULT_ON != 0);
+    Serial.printf("[SONOS] SonosController initialized (events %s)\n", eventsOn ? "on" : "off");
 }
 
 void SonosController::startTasks() {
@@ -168,6 +171,7 @@ void SonosController::startTasks() {
         }
     }
     if (s_task_lock) xSemaphoreGive(s_task_lock);
+    if (eventsOn) sonosEventsStart();   // no-op when already running; polling is the fallback
     Serial.println("[SONOS] Background tasks started");
 }
 
@@ -204,6 +208,7 @@ void SonosController::selectDevice(int index) {
         }
         volRefreshAtMs = 0;
         volRefreshRequested = true;
+        sonosEventsResync(SEV_RESYNC_SELECT);   // the wanted subscriptions follow the selected group
         Serial.printf("[SONOS] Selected: %s\n", devices[index].ip.toString().c_str());
 
         // Cache the selected device for fast boot next time
@@ -738,6 +743,40 @@ void SonosController::setVolumeFailedCallback(void (*cb)(int target)) {
 void SonosController::requestVolumeRefresh() {
     volRefreshAtMs = 0;
     volRefreshRequested = true;
+}
+void SonosController::setEventsEnabled(bool on) {
+    if (on == eventsOn) return;
+    prefs.putBool(SONOS_EVT_NVS_KEY, on);   // caller's task: the events task never touches NVS
+    eventsOn = on;
+    if (on) {
+        if (tasksRunning()) sonosEventsStart();   // otherwise startTasks() does it
+    } else {
+        sonosEventsStop(0, false);   // the task closes its sockets and exits by itself
+    }
+}
+// A NOTIFY carried a value. Same guard as a poll reading; see the header.
+void SonosController::applyVolumeEvent(int deviceIdx, int roomVol, int groupVol, int mute) {
+    SonosDevice* dev = getDevice(deviceIdx);
+    SonosDevice* cur = getCurrentDevice();
+    if (!dev || !cur) return;
+    if (roomVol >= 0 && roomVol <= 100) {
+        int shown = roomVol;
+        if (volFeedReading(deviceIdx, roomVol, true, &shown)) volApplyReading(deviceIdx, shown);
+    }
+    if (groupVol >= 0 && groupVol <= 100 && isInMultiSpeakerGroup(cur) &&
+        groupCoordinatorFor(cur) == dev) {
+        int shown = groupVol;
+        if (volFeedReading(VOL_GROUP_TARGET, groupVol, true, &shown)) volApplyReading(VOL_GROUP_TARGET, shown);
+    }
+    if ((mute == 0 || mute == 1) && dev == cur) {
+        bool changed = false;
+        if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(50))) {
+            changed = (dev->isMuted != (mute == 1));
+            dev->isMuted = (mute == 1);
+            xSemaphoreGive(deviceMutex);
+        }
+        if (changed) notifyUI(UPDATE_VOLUME);
+    }
 }
 void SonosController::clearQueue() {
     CommandRequest_t cmd = { CMD_CLEAR_QUEUE, 0, 0 };
@@ -2781,7 +2820,8 @@ void SonosController::pollingTaskFunction(void* param) {
             }
 
             // Volume polling
-            if (sonos_vol::elapsed(millis(), ctrl->volLastReadMs, VOL_POLL_MS)) {
+            if (sonos_vol::elapsed(millis(), ctrl->volLastReadMs,
+                                   sonosEventsHealthy() ? VOL_POLL_HEALTHY_MS : VOL_POLL_MS)) {
                 ctrl->updateVolume();
             }
 
@@ -2858,6 +2898,11 @@ bool SonosController::suspendTasks(bool allowForce) {
     // Request clean shutdown and WAIT for tasks to exit
     // This ensures HTTPClient destructors run and SDIO buffers are freed properly
     Serial.println("[SONOS] Requesting background tasks to stop...");
+    // The events task goes first: it holds a listening socket and uses network_mutex.
+    if (!sonosEventsStop(5000, allowForce)) {
+        Serial.println("[SONOS] Events task still busy after 5 s - not force-deleting");
+        return false;
+    }
     sonos_tasks_shutdown_requested = true;
 
     // Wait up to 5 seconds for tasks to exit cleanly

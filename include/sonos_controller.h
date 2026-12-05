@@ -11,6 +11,7 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "sonos_volume_logic.h"
+#include "sonos_events.h"
 
 #define MAX_SONOS_DEVICES 32
 #define QUEUE_ITEMS_MAX 50  // Keep at 50 for stable performance
@@ -256,6 +257,8 @@ private:
     // scheduled). volPumpLock keeps the two from running it at once.
     static constexpr int VOL_GROUP_TARGET = MAX_SONOS_DEVICES;
     static constexpr uint32_t VOL_POLL_MS = 2000;       // time-based volume read of the selected speaker
+    static constexpr uint32_t VOL_POLL_HEALTHY_MS = 10000;  // same, while every event subscription is healthy
+    bool eventsOn = false;                               // cached NVS flag (SONOS_EVT_NVS_KEY); read by any task
     static constexpr uint32_t VOL_READBACK_MS = 400;    // read-back after the last send
     static constexpr uint32_t VOL_MUTEX_WAIT_MS = 1500; // network_mutex wait for volume SOAPs
     sonos_vol::Target volTargets[MAX_SONOS_DEVICES + 1];
@@ -401,6 +404,24 @@ public:
     // (selection change, group change, a volume screen opening).
     void requestVolumeRefresh();
 
+    // ---- UPnP event subscriptions (src/sonos_events.cpp, include/sonos_events.h) ----
+    // Off by default (NVS key "sonos_evt", compile default in sonos_events_config.h).
+    // With it off no task, socket or subscription exists and polling is the only
+    // path. With it on, the selected group's volume changes arrive as NOTIFYs and
+    // the volume poll slows to 10 s while every subscription is healthy.
+    bool eventsEnabled() const { return eventsOn; }
+    // Persists the flag (NVS write on the CALLER's task: call it from the UI task,
+    // never from a Sonos task) and starts or stops the events task at once.
+    void setEventsEnabled(bool on);
+    // SEV_OFF, SEV_LISTENING, ... for a settings row. Safe from any task.
+    SonosEventsState eventsState() const { return sonosEventsState(); }
+    // Called by the events task for each parsed NOTIFY. Pass -1 for a value the
+    // event did not carry. roomVol is that speaker's own Master volume; groupVol
+    // is the group volume on its coordinator; mute is 0 or 1. Each value goes
+    // through the same guard as a poll (sonos_vol::onReading, fromEvent=true), so
+    // an echo of the user's own change does not move the slider. Never touches
+    // LVGL or NVS; the UI hears about it through notifyUI(UPDATE_VOLUME).
+    void applyVolumeEvent(int deviceIdx, int roomVol, int groupVol, int mute);
     // Empties the current queue (AVTransport::RemoveAllTracksFromQueue).
     void clearQueue();
 

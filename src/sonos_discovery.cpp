@@ -1103,7 +1103,10 @@ int SonosController::refreshSpeakersFromTopology() {
         result = applySpeakerTopology(resp);
     }
     endScan();
-    if (result >= 0) requestVolumeRefresh();   // membership may have moved
+    if (result >= 0) {
+        requestVolumeRefresh();   // membership may have moved
+        sonosEventsResync(SEV_RESYNC_TOPOLOGY);   // so may the wanted subscriptions
+    }
     return result;
 }
 
