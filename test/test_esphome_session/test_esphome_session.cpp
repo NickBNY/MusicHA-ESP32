@@ -128,8 +128,8 @@ void tearDown(void) {}
 
 void test_entity_counts(void) {
     TEST_ASSERT_EQUAL_INT(6, entityCount(false));
-    TEST_ASSERT_EQUAL_INT(32, entityCount(true));
-    TEST_ASSERT_EQUAL_INT(32, (int)E_COUNT);
+    TEST_ASSERT_EQUAL_INT(36, entityCount(true));
+    TEST_ASSERT_EQUAL_INT(36, (int)E_COUNT);
 }
 
 void test_entity_keys_unique_and_fnv1(void) {
@@ -186,6 +186,41 @@ void test_value_of_rounds_memory_to_kb(void) {
     TEST_ASSERT_EQUAL_UINT32(7, t.text_len);
 }
 
+void test_value_of_telemetry_entities(void) {
+    g_snap.flushes_per_min = 1800;
+    g_snap.soap_per_min    = 42;
+    g_snap.dma_min         = 38 * 1024 + 512;   // rounds up to 39 kB
+    g_snap.psram_min       = 5000 * 1024 + 511; // rounds down to 5000 kB
+    TEST_ASSERT_EQUAL_FLOAT(1800.0f, valueOf(g_snap, E_FLUSHES_MIN).num);
+    TEST_ASSERT_EQUAL_FLOAT(42.0f, valueOf(g_snap, E_SOAP_MIN).num);
+    TEST_ASSERT_EQUAL_FLOAT(39.0f, valueOf(g_snap, E_DMA_MIN).num);
+    TEST_ASSERT_EQUAL_FLOAT(5000.0f, valueOf(g_snap, E_PSRAM_MIN).num);
+    TEST_ASSERT_FALSE(valueOf(g_snap, E_PSRAM_MIN).missing);
+}
+void test_valid_mask_is_64_bit(void) {
+    // Ids 32..35 sit above bit 31: they must set, clear and read back independently.
+    HaSnapshot s;
+    s.clear();
+    for (int id = E_FLUSHES_MIN; id <= E_PSRAM_MIN; id++) {
+        TEST_ASSERT_TRUE(valueOf(s, id).missing);
+        s.setValid(id, true);
+        TEST_ASSERT_TRUE(s.isValid(id));
+        TEST_ASSERT_FALSE(valueOf(s, id).missing);
+    }
+    TEST_ASSERT_FALSE(s.isValid(E_NOW_PLAYING));   // no wrap onto the low bits
+    s.setValid(E_SOAP_MIN, false);
+    TEST_ASSERT_FALSE(s.isValid(E_SOAP_MIN));
+    TEST_ASSERT_TRUE(s.isValid(E_FLUSHES_MIN));
+    TEST_ASSERT_TRUE(s.isValid(E_PSRAM_MIN));
+}
+void test_new_entities_keep_existing_ids(void) {
+    TEST_ASSERT_EQUAL_INT(31, (int)E_SUPERVISOR_ACTIONS);
+    TEST_ASSERT_EQUAL_INT(32, (int)E_FLUSHES_MIN);
+    TEST_ASSERT_EQUAL_STRING("flushes_per_min", kEntities[E_FLUSHES_MIN].object_id);
+    TEST_ASSERT_EQUAL_STRING("soap_per_min", kEntities[E_SOAP_MIN].object_id);
+    TEST_ASSERT_EQUAL_STRING("dma_min", kEntities[E_DMA_MIN].object_id);
+    TEST_ASSERT_EQUAL_STRING("psram_min", kEntities[E_PSRAM_MIN].object_id);
+}
 // ---------------------------------------------------------------------------
 // Push rules, fake clock
 // ---------------------------------------------------------------------------
@@ -469,18 +504,18 @@ void test_session_full_flow_basic(void) {
     TEST_ASSERT_FALSE(g_s.hasPendingOutput());
 }
 
-void test_session_debug_lists_32(void) {
+void test_session_debug_lists_all(void) {
     g_s.begin(true, kId);
     g_s.setSnapshot(&g_snap);
     send(kHelloReq, sizeof(kHelloReq));
     collect();
     sendMsg(MSG_LIST_ENTITIES_REQ);
     // More than one TX buffer of entity messages: produced in several rounds.
-    TEST_ASSERT_EQUAL_INT(33, collect());
+    TEST_ASSERT_EQUAL_INT(E_COUNT + 1, collect());
     for (int i = 0; i < E_COUNT; i++) TEST_ASSERT_EQUAL_HEX32(entityKey(i), keyOf(g_frames[i]));
-    TEST_ASSERT_EQUAL_UINT32(MSG_LIST_DONE, g_frames[32].type);
+    TEST_ASSERT_EQUAL_UINT32(MSG_LIST_DONE, g_frames[E_COUNT].type);
     sendMsg(MSG_SUBSCRIBE_STATES);
-    TEST_ASSERT_EQUAL_INT(32, collect());
+    TEST_ASSERT_EQUAL_INT(E_COUNT, collect());
     // sync_daily_age is unavailable: missing_state, no state field.
     const Frame& f = g_frames[E_SYNC_DAILY_AGE];
     TEST_ASSERT_EQUAL_UINT32(MSG_STATE_SENSOR, f.type);
@@ -592,8 +627,8 @@ void test_session_partial_sink_stream_intact(void) {
     handshake();
     for (int i = 0; i < 2000 && g_s.hasPendingOutput(); i++) g_s.flush(sink(), 0);
     TEST_ASSERT_FALSE(g_s.hasPendingOutput());
-    // hello, auth, devinfo, 32 list + done, 32 states
-    TEST_ASSERT_EQUAL_INT(1 + 1 + 1 + 33 + 32, collect());
+    // hello, auth, devinfo, E_COUNT list + done, E_COUNT states
+    TEST_ASSERT_EQUAL_INT(1 + 1 + 1 + (E_COUNT + 1) + E_COUNT, collect());
 }
 
 // A ping flood against a stalled link: the queue stays inside the fixed
@@ -663,6 +698,9 @@ int main(int, char**) {
     RUN_TEST(test_entity_categories);
     RUN_TEST(test_copy_text_bounded_utf8);
     RUN_TEST(test_value_of_rounds_memory_to_kb);
+    RUN_TEST(test_value_of_telemetry_entities);
+    RUN_TEST(test_valid_mask_is_64_bit);
+    RUN_TEST(test_new_entities_keep_existing_ids);
     RUN_TEST(test_push_first_always);
     RUN_TEST(test_push_text_change_with_spacing);
     RUN_TEST(test_push_rssi_deadband);
@@ -679,7 +717,7 @@ int main(int, char**) {
     RUN_TEST(test_build_states);
     RUN_TEST(test_build_text_state_250_bytes_fits);
     RUN_TEST(test_session_full_flow_basic);
-    RUN_TEST(test_session_debug_lists_32);
+    RUN_TEST(test_session_debug_lists_all);
     RUN_TEST(test_session_states_without_snapshot_are_missing);
     RUN_TEST(test_session_whole_handshake_in_one_buffer_byte_at_a_time);
     RUN_TEST(test_session_unknown_and_unsupported_skipped);

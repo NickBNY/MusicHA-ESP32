@@ -16,6 +16,7 @@
 #include "net_supervisor.h"
 #include "esphome_api.h"
 #include "esphome_entities.h"
+#include "telemetry.h"   // empty unless DEBUG_DMA_TELEMETRY is 1
 #include <esp_core_dump.h>
 #include <esp_heap_caps.h>
 #include <esp_system.h>
@@ -189,6 +190,21 @@ static void fillDebug(HaSnapshot& s) {
     s.supervisor_actions = netSupervisorActions();
     s.setValid(E_SUPERVISOR_STATE, true);
     s.setValid(E_SUPERVISOR_ACTIONS, true);
+    // Lowest free DMA and PSRAM seen since boot: the low-water marks the free figures
+    // above cannot show between samples.
+    s.dma_min   = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_DMA);
+    s.psram_min = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM);
+    s.setValid(E_DMA_MIN, true);
+    s.setValid(E_PSRAM_MIN, true);
+#if DEBUG_DMA_TELEMETRY
+    // Figures from the last minute report in logHeapStatus(); zero until it has run once.
+    s.flushes_per_min = telemetry::lastFlushesPerMin;
+    s.soap_per_min    = telemetry::lastSoapPerMin;
+    s.setValid(E_FLUSHES_MIN, true);
+    s.setValid(E_SOAP_MIN, true);
+#endif
+    // Without the flag the two rates keep their cleared valid bits and are sent as
+    // missing_state.
 }
 
 void haSnapshotTick(bool subscribed, bool debug) {

@@ -72,6 +72,13 @@ enum EntityId : uint8_t {
     E_COREDUMP_PRESENT,
     E_SUPERVISOR_STATE,
     E_SUPERVISOR_ACTIONS,
+    // Appended after the first release: ids and object_ids above never move, Home
+    // Assistant keys on the object_id hash. The two rates are valid only when the
+    // firmware is built with DEBUG_DMA_TELEMETRY 1.
+    E_FLUSHES_MIN,
+    E_SOAP_MIN,
+    E_DMA_MIN,
+    E_PSRAM_MIN,
     E_COUNT
 };
 
@@ -124,6 +131,10 @@ static const EntityDef kEntities[E_COUNT] = {
     {"coredump_present",   "Core dump present",  KIND_BINARY, "",    "problem",         SC_NONE,             0, CAT_DIAGNOSTIC, RULE_CHANGE},
     {"supervisor_state",   "Network supervisor", KIND_TEXT,   "",    "",                SC_NONE,             0, CAT_DIAGNOSTIC, RULE_TEXT},
     {"supervisor_actions", "Supervisor repairs", KIND_SENSOR, "",    "",                SC_TOTAL_INCREASING, 0, CAT_DIAGNOSTIC, RULE_CHANGE},
+    {"flushes_per_min",    "Display flushes per minute", KIND_SENSOR, "",  "",          SC_MEASUREMENT,      0, CAT_DIAGNOSTIC, RULE_PERIODIC},
+    {"soap_per_min",       "Sonos requests per minute",  KIND_SENSOR, "",  "",          SC_MEASUREMENT,      0, CAT_DIAGNOSTIC, RULE_PERIODIC},
+    {"dma_min",            "DMA minimum",        KIND_SENSOR, "kB",  "",                SC_MEASUREMENT,      0, CAT_DIAGNOSTIC, RULE_MEMORY},
+    {"psram_min",          "PSRAM minimum",      KIND_SENSOR, "kB",  "",                SC_MEASUREMENT,      0, CAT_DIAGNOSTIC, RULE_MEMORY},
 };
 // clang-format on
 
@@ -166,16 +177,22 @@ struct HaSnapshot {
     bool coredump_present;
     char supervisor_state[32];  // bare state, e.g. "OK"
     uint32_t supervisor_actions;
-    uint32_t valid;  // bit (1u << EntityId)
+    uint32_t flushes_per_min;   // DEBUG_DMA_TELEMETRY builds only
+    uint32_t soap_per_min;      // DEBUG_DMA_TELEMETRY builds only
+    uint32_t dma_min;           // bytes, lowest free DMA heap since boot; pushed as kB
+    uint32_t psram_min;         // bytes, lowest free PSRAM since boot; pushed as kB
+    // bit (1ull << EntityId). 64 bits wide: E_COUNT passed 32 with the telemetry
+    // entities, and a 32-bit shift by 32 or more is undefined behaviour.
+    uint64_t valid;
 
     void clear() {
         *this = HaSnapshot();  // value-init: zeroes every member, floats included
     }
     void setValid(int id, bool v) {
-        if (v) valid |= (1u << id);
-        else valid &= ~(1u << id);
+        if (v) valid |= (1ull << id);
+        else valid &= ~(1ull << id);
     }
-    bool isValid(int id) const { return (valid >> id) & 1u; }
+    bool isValid(int id) const { return (valid >> id) & 1ull; }
 };
 
 // Bounded copy into a snapshot text field, cut at a UTF-8 boundary.
@@ -233,6 +250,10 @@ inline Value valueOf(const HaSnapshot& s, int id) {
         case E_COREDUMP_PRESENT: v.flag = s.coredump_present; break;
         case E_SUPERVISOR_STATE: v.text = s.supervisor_state; break;
         case E_SUPERVISOR_ACTIONS: v.num = (float)s.supervisor_actions; break;
+        case E_FLUSHES_MIN: v.num = (float)s.flushes_per_min; break;
+        case E_SOAP_MIN: v.num = (float)s.soap_per_min; break;
+        case E_DMA_MIN: v.num = roundKb(s.dma_min); break;
+        case E_PSRAM_MIN: v.num = roundKb(s.psram_min); break;
         default: v.missing = true; break;
     }
     if (v.text) v.text_len = utf8TruncateBytes(v.text, kTextMax);
