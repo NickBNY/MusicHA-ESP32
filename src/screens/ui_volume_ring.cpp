@@ -142,10 +142,14 @@ void refreshMembers(uint32_t now, bool force) {
     int tmp[MAX_SONOS_DEVICES];
     int n = uiso::members(tmp, MAX_SONOS_DEVICES);
     if (n < 0) n = 0;
+    const bool same_set = (n == R.count) && memcmp(R.members, tmp, sizeof(int) * (size_t)n) == 0;
     memcpy(R.members, tmp, sizeof(int) * (size_t)n);
-    if (n != R.count) {
+    if (!same_set) {
+        // Size or membership changed: setCount restarts the 8 s auto-return, and a
+        // swap at equal size must not leave the index on a different speaker.
         R.count = n;
-        R.cycle.setCount(n, now);   // only on a change: it restarts the 8 s auto-return
+        R.cycle.cur = vring::TargetCycle::GROUP;
+        R.cycle.setCount(n, now);
     }
     refreshName();
 }
