@@ -18,7 +18,7 @@
  *
  * ── Grid (800x480 design space, wrapped in SX/SY/SMIN) ──────────────────────
  *   left column   x   0 .. 344   artwork 344 square at the origin
- *   top strip     y   0 ..  34   clock, date, weather over the art (SMIN)
+ *   top clock     y   0 ..  96   time, date, weather over the art (SMIN), while playing
  *   transport     y 268 .. 344   scrim over the art's foot, five buttons (SMIN)
  *   shelf         y 344 .. 480   next-up / lyrics
  *   right column  x 370 .. 778
@@ -90,9 +90,9 @@
 #define AP_BAND_Y     432                  // battery / sleep band to the bottom edge
 #define AP_LYR_BTN_W  116                  // Lyrics on/off button in the shelf
 
-// Top strip and transport bar, in ART-SQUARE design units (all through SMIN so they
+// Top clock and transport bar, in ART-SQUARE design units (all through SMIN so they
 // track the square: 344 on the 4", 430 on the 7").
-#define AP_STRIP_H    34
+#define AP_TOPCLK_H   96                   // design.md section A: 96 (4") / 120 (7")
 #define AP_BAR_Y      268
 #define AP_BAR_H      (AP_ART - AP_BAR_Y)  // 76
 
@@ -113,13 +113,7 @@ static lv_obj_t* ap_lyric_slot = nullptr;   // the lyrics overlay's wrapper
 static lv_obj_t* ap_lyric_cur  = nullptr;   // the current line, auto-fitted
 static lv_timer_t* ap_shelf_timer = nullptr;
 
-// ── Top strip and the recents grid ──────────────────────────────────────────
-static lv_obj_t* ap_strip      = nullptr;   // time / date / weather over the art's top
-static lv_obj_t* ap_strip_time = nullptr;
-static lv_obj_t* ap_strip_date = nullptr;
-static lv_obj_t* ap_strip_wx   = nullptr;   // icon + temperature, hidden when stale
-static lv_obj_t* ap_strip_wx_icon = nullptr;
-static lv_obj_t* ap_strip_wx_temp = nullptr;
+// ── The recents grid ────────────────────────────────────────────────────────
 struct ApTile {
     lv_obj_t* card;
     lv_obj_t* title;
@@ -135,36 +129,41 @@ static lv_obj_t* ap_grid_empty = nullptr;           // caption shown when nothin
 static uint32_t  ap_grid_rv = 0xFFFFFFFFu;          // recentsVersion() last painted
 static uint32_t  ap_grid_fv = 0xFFFFFFFFu;          // favoritesVersion() last painted
 static void gridSync(void);
-static void stripTick(void);
 
-// ── Shelf clock (#199) ──────────────────────────────────────────────────────
-// A third, mutually exclusive occupant of the shelf. Built unconditionally and
-// parked hidden so the Settings toggle takes effect on the next 200ms tick
-// without rebuilding the screen.
-static lv_obj_t* ap_shelf_clock = nullptr;
-static lv_obj_t* ap_clk_time    = nullptr;
-static lv_obj_t* ap_clk_ampm    = nullptr;
-static lv_obj_t* ap_clk_date    = nullptr;
-static lv_obj_t* ap_clk_sec     = nullptr;
-static lv_obj_t* ap_clk_wx      = nullptr;   // the weather column, hidden when stale
-static lv_obj_t* ap_clk_wx_icon = nullptr;
-static lv_obj_t* ap_clk_wx_temp = nullptr;
-static void shelfClockTick(void);
-
-// Repaint caches for the ticks below. File scope so ap_screen_deleted() can reset
-// them: a rebuilt player (themeSet) must repaint at once, not at the next change.
-static int    ap_shelf_last_min  = -1;
-static int    ap_shelf_last_day  = -1;
-static int    ap_small_last_min  = -2;
-static int    ap_strip_last_day  = -1;
-static int    ap_strip_wx_sig    = -1;     // what the weather labels last showed
-static bool   ap_small_last_12h  = false;
+// ── Clock block (shelf #199 and the top clock) ──────────────────────────────
+// One builder and one paint function, instantiated twice: the big clock in the
+// shelf (shown when amber_shelf_clock is on and the top clock is hidden) and the
+// top clock over the art (shown while music plays). Built unconditionally and
+// parked hidden so a Settings change takes effect on the next 200ms tick.
+struct ApClock {
+    lv_obj_t* root     = nullptr;
+    lv_obj_t* time     = nullptr;
+    lv_obj_t* ampm     = nullptr;
+    lv_obj_t* date     = nullptr;
+    lv_obj_t* sec      = nullptr;   // seconds fill
+    lv_obj_t* wx       = nullptr;   // the weather column, hidden when stale
+    lv_obj_t* wx_icon  = nullptr;
+    lv_obj_t* wx_temp  = nullptr;
+    int32_t   sec_w    = 0;         // full width of the seconds groove, px
+    // Repaint caches. Reset by apClockInvalidate() when the block is hidden, and by
+    // ap_screen_deleted(), so a rebuilt or re-shown clock repaints at once.
+    int       last_min = -2;
+    int       last_day = -1;
+    int       wx_sig   = -1;
+    bool      last_12h = false;
+};
+static ApClock ap_shelf_clk;
+static ApClock ap_top_clk;
+static void apClockPaint(ApClock& c);
+static void apClockInvalidate(ApClock& c) {
+    c.last_min = -2; c.last_day = -1; c.wx_sig = -1;
+}
 static uint32_t ap_small_stopped_ms = 0;   // millis() when ui_playing went false, 0 = playing
 static String ap_lyric_last;
 
-
 // Defined below, next to the reasoning for it; used by shelfSwapCb() above it.
 static void spFitLyric(lv_obj_t* lbl, const char* text);
+static bool topClockTick(void);
 
 // ── Shelf ownership ─────────────────────────────────────────────────────────
 // The canvas shows Next-up and the lyrics as mutually exclusive occupants of the
@@ -178,23 +177,29 @@ static void shelfSwapCb(lv_timer_t*) {
     if (!ap_shelf_next || !ap_lyric_slot) return;
 
     gridSync();
-    stripTick();
+    const bool top_shown = topClockTick();
+    // Never two clocks at once: the big shelf clock only shows when the top clock
+    // is hidden (stopped or paused for 2 s). While the top clock shows, the shelf
+    // carries next-up or lyrics.
+    const bool shelf_clock_shown = ap_shelf_clk.root && amber_shelf_clock && !top_shown;
     // The lyrics toggle shares the shelf's top-right corner with the big clock's
-    // weather column, so it steps aside while that clock is showing. It is still
-    // reachable in Settings, where the two are mutually exclusive anyway.
-    if (btn_lyrics) lv_obj_set_hidden(btn_lyrics, amber_shelf_clock);
+    // weather column, so it steps aside while that clock is showing.
+    if (btn_lyrics) lv_obj_set_hidden(btn_lyrics, shelf_clock_shown);
 
     // The clock takes the WHOLE shelf when it is on - it replaces Next-up and
     // the lyrics both, which is the point of it (#199). Checked before either,
     // so neither can claim the space back on a later tick.
-    if (ap_shelf_clock && amber_shelf_clock) {
-        lv_obj_set_hidden(ap_shelf_clock, false);
+    if (shelf_clock_shown) {
+        lv_obj_set_hidden(ap_shelf_clk.root, false);
         lv_obj_set_hidden(ap_shelf_next,  true);
         lv_obj_set_hidden(ap_lyric_slot,  true);
-        shelfClockTick();
+        apClockPaint(ap_shelf_clk);
         return;
     }
-    if (ap_shelf_clock) lv_obj_set_hidden(ap_shelf_clock, true);
+    if (ap_shelf_clk.root && !lv_obj_is_hidden(ap_shelf_clk.root)) {
+        lv_obj_set_hidden(ap_shelf_clk.root, true);
+        apClockInvalidate(ap_shelf_clk);
+    }
     lv_obj_set_hidden(ap_lyric_slot, false);
 
     lv_obj_t* lyr = lv_obj_get_child(ap_lyric_slot, 0);
@@ -224,90 +229,90 @@ static void shelfSwapCb(lv_timer_t*) {
     }
 }
 
-// ── Shelf clock tick (#199) ─────────────────────────────────────────────────
+// ── Clock paint (#199) ──────────────────────────────────────────────────────
 // Driven from shelfSwapCb, so it inherits that timer's 200ms rather than adding
 // a second one. getLocalTime() is called with a ZERO timeout: this runs on the
 // LVGL task, which is the watchdog-subscribed one, and the blocking form would
 // park the whole UI for its timeout every tick before NTP has synced.
-static void shelfClockTick(void) {
-    if (!ap_clk_time) return;
-
-    int& last_min = ap_shelf_last_min;
-    int& last_day = ap_shelf_last_day;
+static void apClockPaint(ApClock& c) {
+    if (!c.time) return;
 
     struct tm t;
     if (!getLocalTime(&t, 0)) {
-        if (last_min != -1) {              // only repaint on the transition
-            lv_label_set_text(ap_clk_time, "--:--");
-            if (ap_clk_ampm) lv_label_set_text(ap_clk_ampm, "");
-            if (ap_clk_date) lv_label_set_text(ap_clk_date, "WAITING FOR TIME");
-            last_min = -1;
-            last_day = -1;
+        if (c.last_min != -1) {              // only repaint on the transition
+            lv_label_set_text(c.time, "--:--");
+            if (c.ampm) lv_label_set_text(c.ampm, "");
+            if (c.date) lv_label_set_text(c.date, "WAITING FOR TIME");
+            c.last_min = -1;
+            c.last_day = -1;
         }
-        if (ap_clk_sec) lv_obj_set_width(ap_clk_sec, 1);
+        if (c.sec) lv_obj_set_width(c.sec, 1);
         return;
     }
 
     char buf[64];
 
-    if (t.tm_min != last_min) {
-        last_min = t.tm_min;
+    if (t.tm_min != c.last_min || clock_12h != c.last_12h) {
+        c.last_min = t.tm_min;
+        c.last_12h = clock_12h;
         strftime(buf, sizeof(buf), clock_12h ? "%I:%M" : "%H:%M", &t);
         // 12h drops the leading zero - "9:05", not "09:05". 24h keeps it, since
         // a 24-hour clock without it reads as a typo.
         const char* shown = (clock_12h && buf[0] == '0') ? buf + 1 : buf;
-        lv_label_set_text(ap_clk_time, shown);
+        lv_label_set_text(c.time, shown);
 
-        if (ap_clk_ampm) {
+        if (c.ampm) {
             if (clock_12h) {
                 strftime(buf, sizeof(buf), "%p", &t);
-                lv_label_set_text(ap_clk_ampm, buf);
+                lv_label_set_text(c.ampm, buf);
             } else {
-                lv_label_set_text(ap_clk_ampm, "");
+                lv_label_set_text(c.ampm, "");
             }
         }
     }
 
-    if (ap_clk_date && t.tm_yday != last_day) {
-        last_day = t.tm_yday;
+    if (c.date && t.tm_yday != c.last_day) {
+        c.last_day = t.tm_yday;
         // "%-d" is not portable to newlib, so the zero-padded day stays and the
         // whole string is uppercased in place - same as amberFaceTick().
         strftime(buf, sizeof(buf), "%A %d %B", &t);
-        for (char* c = buf; *c; c++) *c = (char)toupper((unsigned char)*c);
-        lv_label_set_text(ap_clk_date, buf);
+        for (char* p = buf; *p; p++) *p = (char)toupper((unsigned char)*p);
+        lv_label_set_text(c.date, buf);
     }
 
     // ── Weather ─────────────────────────────────────────────────────────────
-    // Re-read every tick rather than cached: clockBgTask writes these from
-    // another task whenever the screensaver is up, so there is no event to hang
-    // a refresh off, and relabelling two short strings at 5Hz costs nothing
-    // next to the 48px digits above.
-    if (ap_clk_wx) {
+    // Re-read every tick rather than cached by an event: clockBgTask writes these
+    // from another task whenever the screensaver is up, so there is no event to
+    // hang a refresh off. The labels are only rewritten when the signature moves.
+    if (c.wx) {
         // Keep the data coming without the screensaver. Rate-limited inside,
         // and we are on the LVGL task here, which is what it requires.
         clockRequestWeatherRefresh();
 
         const bool have_wx = clock_weather_enabled && clock_wx_valid;
-        lv_obj_set_hidden(ap_clk_wx, !have_wx);
-        if (have_wx) {
-            // amberSky(), NOT wmoGlyph(). The lv_font_amber_wx_* faces carry
-            // exactly three glyphs, at U+E000..U+E002. wmoGlyph() returns
-            // Weather-Icons codepoints at U+F0xx, which live in a different
-            // font entirely — pairing the two renders a tofu box, which is
-            // precisely what the first cut of this did. It also keeps the
-            // player's sky icon identical to the Amber screensaver face.
-            lv_label_set_text(ap_clk_wx_icon, amberSky(clock_wx_wmo));
-            // Bare degree, no C/F suffix: clock_wx_temp is already in the unit
-            // the user picked (Open-Meteo is queried with it), and the Amber
-            // face prints "18°" the same way.
-            lv_label_set_text_fmt(ap_clk_wx_temp, "%d°", clock_wx_temp);
+        const int sig = have_wx ? 1 + (int)clock_wx_wmo * 1000 + ((int)clock_wx_temp + 200) : 0;
+        if (sig != c.wx_sig) {
+            c.wx_sig = sig;
+            lv_obj_set_hidden(c.wx, !have_wx);
+            if (have_wx) {
+                // amberSky(), NOT wmoGlyph(). The lv_font_amber_wx_* faces carry
+                // exactly three glyphs, at U+E000..U+E002. wmoGlyph() returns
+                // Weather-Icons codepoints at U+F0xx, which live in a different
+                // font entirely - pairing the two renders a tofu box. It also
+                // keeps the player's sky icon identical to the Amber screensaver.
+                lv_label_set_text(c.wx_icon, amberSky(clock_wx_wmo));
+                // Bare degree, no C/F suffix: clock_wx_temp is already in the unit
+                // the user picked (Open-Meteo is queried with it), and the Amber
+                // face prints "18°" the same way.
+                lv_label_set_text_fmt(c.wx_temp, "%d°", clock_wx_temp);
+            }
         }
     }
 
     // +1 so the bar is full on :59 rather than one step short of the minute.
-    if (ap_clk_sec) {
-        const int32_t w = SX(AP_ART - AP_SHELF_PAD * 2) * (t.tm_sec + 1) / 60;
-        lv_obj_set_width(ap_clk_sec, w > 1 ? w : 1);
+    if (c.sec) {
+        const int32_t w = c.sec_w * (t.tm_sec + 1) / 60;
+        lv_obj_set_width(c.sec, w > 1 ? w : 1);
     }
 }
 
@@ -398,79 +403,140 @@ static void tileTapCb(lv_event_t* e) {
     if (started) feedbackBegin(action_fb::START, card, tileIsCurrent(lv_label_get_text(t.title)));
 }
 
-// ── Top strip (artwork top) ─────────────────────────────────────────────────
-// Time, date and weather in one translucent row over the art. getLocalTime() has a
-// ZERO timeout for the reason given at shelfClockTick(): this is the LVGL task.
-// Weather is display only, fed by clockRequestWeatherRefresh() (rate limited inside,
-// LVGL task only), exactly as shelfClockTick() does; no new network path.
-//
-// Shown while music plays. Once playback has been stopped or paused for 2s it
-// hides: the screensaver clock covers that state per the clock settings. The 2s
-// grace is the same debounce checkClockTrigger() uses, and for the same reason:
-// Sonos reports isPlaying=false for ~300-500ms between HLS tracks, which would
-// otherwise blink the strip on every track change.
+// ── Top clock (artwork top) ─────────────────────────────────────────────────
+// Time, date and weather over the art, same widgets and paint code as the shelf
+// clock (apClockPaint). Shown while music plays, independent of the Settings
+// toggle. Once playback has been stopped or paused for 2s it hides: the shelf
+// clock (when enabled) or the screensaver covers that state. The 2s grace is the
+// same debounce checkClockTrigger() uses, and for the same reason: Sonos reports
+// isPlaying=false for ~300-500ms between HLS tracks, which would otherwise blink
+// the clock on every track change. Returns whether the top clock is visible.
 #define AP_STRIP_GRACE_MS 2000
-static void stripTick(void) {
-    if (!ap_strip) return;
+static bool topClockTick(void) {
+    lv_obj_t* root = ap_top_clk.root;
+    if (!root) return false;
 
-    bool show = !amber_shelf_clock;   // the big shelf clock already shows the time
+    bool show = true;
     if (ui_playing) {
         ap_small_stopped_ms = 0;
-    } else if (lv_obj_is_hidden(ap_strip)) {
+    } else if (lv_obj_is_hidden(root)) {
         // The grace only delays HIDING, so a fresh build with nothing playing
-        // never flashes the strip.
+        // never flashes the clock.
         show = false;
     } else {
         if (ap_small_stopped_ms == 0) ap_small_stopped_ms = millis() | 1u;   // 0 means "playing"
         if (millis() - ap_small_stopped_ms >= AP_STRIP_GRACE_MS) show = false;
     }
-    if (lv_obj_is_hidden(ap_strip) == show) lv_obj_set_hidden(ap_strip, !show);
+    if (lv_obj_is_hidden(root) == show) lv_obj_set_hidden(root, !show);
     if (!show) {
-        // Not painted while hidden: force a repaint when it comes back.
-        ap_small_last_min = -2;
-        ap_strip_last_day = -1;
-        ap_strip_wx_sig = -1;
-        return;
+        apClockInvalidate(ap_top_clk);   // not painted while hidden: repaint when it returns
+        return false;
     }
+    apClockPaint(ap_top_clk);
+    return true;
+}
 
-    struct tm t;
-    if (!getLocalTime(&t, 0)) {
-        if (ap_small_last_min != -1) {
-            lv_label_set_text(ap_strip_time, "--:--");
-            lv_label_set_text(ap_strip_date, "");
-            ap_small_last_min = -1;
-            ap_strip_last_day = -1;
-        }
-    } else {
-        if (t.tm_min != ap_small_last_min || clock_12h != ap_small_last_12h) {
-            ap_small_last_min = t.tm_min;
-            ap_small_last_12h = clock_12h;
-            char buf[16];
-            strftime(buf, sizeof(buf), clock_12h ? "%I:%M %p" : "%H:%M", &t);
-            lv_label_set_text(ap_strip_time, (clock_12h && buf[0] == '0') ? buf + 1 : buf);
-        }
-        if (t.tm_yday != ap_strip_last_day) {
-            ap_strip_last_day = t.tm_yday;
-            char buf[24];
-            strftime(buf, sizeof(buf), "%a %d %b", &t);
-            lv_label_set_text(ap_strip_date, buf);
-        }
-    }
+// Geometry for one clock instance, all in pixels (already scaled by the caller).
+struct ApClockGeo {
+    int32_t x, y, w, h;
+    int32_t pad_hor, pad_top, pad_row, sec_bottom;
+    bool    scrim;      // translucent AMB_BG ground (top clock over the art)
+};
 
-    clockRequestWeatherRefresh();
-    const bool have_wx = clock_weather_enabled && clock_wx_valid;
-    const int sig = have_wx ? 1 + (int)clock_wx_wmo * 1000 + ((int)clock_wx_temp + 200) : 0;
-    if (sig != ap_strip_wx_sig) {
-        ap_strip_wx_sig = sig;
-        lv_obj_set_hidden(ap_strip_wx, !have_wx);
-        if (have_wx) {
-            // amberSky(), not wmoGlyph(): the amber wx faces carry three glyphs at
-            // U+E000..U+E002 (see shelfClockTick). clock_wx_temp is already in the
-            // user's unit, so only the degree sign is printed.
-            lv_label_set_text(ap_strip_wx_icon, amberSky(clock_wx_wmo));
-            lv_label_set_text_fmt(ap_strip_wx_temp, "%d°", clock_wx_temp);
-        }
+// Builds one clock into `c`. Laid out with FLEX rather than fixed rows: the type
+// is large and font_text_48 does not scale at the same rate as SY() between the
+// two panels, so letting LVGL stack the rows keeps the digits and their box
+// together on both. Not clickable: a tap falls through to the art or shelf.
+static void apClockBuild(lv_obj_t* parent, ApClock& c, const ApClockGeo& g) {
+    c = ApClock();
+    c.root = lv_obj_create(parent);
+    lv_obj_remove_style_all(c.root);
+    lv_obj_set_size(c.root, g.w, g.h);
+    lv_obj_set_pos(c.root, g.x, g.y);
+    lv_obj_set_scrollable(c.root, false);
+    lv_obj_set_clickable(c.root, false);
+    lv_obj_set_style_pad_left(c.root, g.pad_hor, 0);
+    lv_obj_set_style_pad_right(c.root, g.pad_hor, 0);
+    lv_obj_set_style_pad_top(c.root, g.pad_top, 0);
+    if (g.scrim) {
+        lv_obj_set_style_bg_color(c.root, AMB_BG, 0);
+        lv_obj_set_style_bg_opa(c.root, LV_OPA_70, 0);
     }
+    // Two columns: time + date on the left, weather on the right, pushed apart.
+    lv_obj_set_flex_flow(c.root, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(c.root, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                          LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_hidden(c.root, true);   // shelfSwapCb owns visibility
+
+    lv_obj_t* left = lv_obj_create(c.root);
+    lv_obj_remove_style_all(left);
+    lv_obj_set_size(left, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_scrollable(left, false);
+    lv_obj_set_clickable(left, false);
+    lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(left, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_row(left, g.pad_row, 0);
+
+    // Time + AM/PM on one baseline. A row container rather than absolute
+    // positions because the digits change width ("9:05" vs "12:45") and the
+    // meridiem has to follow them.
+    lv_obj_t* row = lv_obj_create(left);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_width(row, LV_SIZE_CONTENT);
+    lv_obj_set_height(row, lv_font_get_line_height(&font_text_48));
+    lv_obj_set_scrollable(row, false);
+    lv_obj_set_clickable(row, false);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    // Cross-axis END puts the small meridiem on the big digits' baseline.
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+    lv_obj_set_style_pad_column(row, SX(8), 0);
+
+    c.time = ambLabel(row, &font_text_48, AMB_TEXT_HI, "--:--");
+    // Tightened: at 48px Montserrat's default tracking makes a 5-glyph time read
+    // as five separate numbers rather than one reading.
+    lv_obj_set_style_text_letter_space(c.time, -1, 0);
+
+    c.ampm = ambCaption(row, AMB_TEXT3, "", 2);
+    // Lifted off the baseline so it sits with the digits' lower half.
+    lv_obj_set_style_pad_bottom(c.ampm, SY(10), 0);
+
+    // "SUNDAY 05 OCTOBER" - same formatting as the Amber screensaver face.
+    c.date = ambCaption(left, AMB_TEXT3, "", 3);
+
+    // ── Weather, right column ───────────────────────────────────────────
+    // DISPLAY ONLY. clock_wx_* is filled by clockBgTask / clockRequestWeatherRefresh;
+    // this block never starts a network call itself. Hidden outright when there is
+    // nothing real to show: a slot reading "--°" looks broken.
+    c.wx = lv_obj_create(c.root);
+    lv_obj_remove_style_all(c.wx);
+    lv_obj_set_size(c.wx, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_scrollable(c.wx, false);
+    lv_obj_set_clickable(c.wx, false);
+    lv_obj_set_flex_flow(c.wx, LV_FLEX_FLOW_COLUMN);
+    // Cross-axis END right-aligns the icon over the temperature.
+    lv_obj_set_flex_align(c.wx, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+    lv_obj_set_style_pad_row(c.wx, SY(2), 0);
+    lv_obj_set_style_pad_top(c.wx, SY(4), 0);
+    lv_obj_set_hidden(c.wx, true);
+
+    c.wx_icon = ambLabel(c.wx, &font_icon_wx_32, AMB_TEXT2, "");
+    c.wx_temp = ambLabel(c.wx, &font_text_20,    AMB_TEXT,  "");
+
+    // Seconds, as a hairline that fills across the minute (from the Amber face).
+    // IGNORE_LAYOUT keeps both out of the flex row so they hold the bottom edge.
+    // X offset 0: lv_obj_align() resolves against the parent's CONTENT area, which
+    // the horizontal padding has already inset.
+    c.sec_w = g.w - 2 * g.pad_hor;
+    lv_obj_t* groove = ambRect(c.root, 1, 1, AMB_LINE);
+    lv_obj_set_size(groove, c.sec_w, 1);
+    lv_obj_add_flag(groove, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_align(groove, LV_ALIGN_BOTTOM_LEFT, 0, -g.sec_bottom);
+    c.sec = ambRect(c.root, 1, 1, AMB_ACCENT);
+    lv_obj_add_flag(c.sec, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_align(c.sec, LV_ALIGN_BOTTOM_LEFT, 0, -g.sec_bottom);
 }
 
 // ── Fitting the lyric to its box ────────────────────────────────────────────
@@ -512,26 +578,18 @@ static void spFitLyric(lv_obj_t* lbl, const char* text) {
 // so it has to be torn down with it or it fires on freed widgets.
 static void ap_screen_deleted(lv_event_t*) {
     if (ap_shelf_timer) { lv_timer_delete(ap_shelf_timer); ap_shelf_timer = nullptr; }
-    ap_strip = ap_strip_time = ap_strip_date = nullptr;
-    ap_strip_wx = ap_strip_wx_icon = ap_strip_wx_temp = nullptr;
     memset(ap_tile, 0, sizeof(ap_tile));
     ap_grid_slots = 0;
     ap_grid_empty = nullptr;
     ap_grid_rv = 0xFFFFFFFFu;
     ap_grid_fv = 0xFFFFFFFFu;
-    ap_strip_last_day = -1;
-    ap_strip_wx_sig = -1;
     ap_shelf_next = nullptr;
     ap_next_rule  = nullptr;
     ap_lyric_slot = nullptr;
     ap_lyric_cur  = nullptr;
-    ap_shelf_clock = nullptr;
-    ap_clk_time = ap_clk_ampm = ap_clk_date = ap_clk_sec = nullptr;
-    ap_clk_wx = ap_clk_wx_icon = ap_clk_wx_temp = nullptr;
-    ap_shelf_last_min = -1;
-    ap_shelf_last_day = -1;
-    ap_small_last_min = -2;
-    ap_small_last_12h = false;
+    ap_shelf_clk = ApClock();
+    ap_top_clk = ApClock();
+    wifiBadgeDeleted();
     ap_small_stopped_ms = 0;
     ap_lyric_last = "";
 }
@@ -814,112 +872,11 @@ void buildAmberPlayer() {
     }
 
     // ── Shelf clock (#199) ──────────────────────────────────────────────────
-    // Same box as the other two shelf occupants. Laid out with FLEX rather than
-    // the SY() constants used elsewhere in this file: the type here is large and
-    // font_text_48 does not scale at the same rate as SY() between the two
-    // panels (the AP_ARTIST_Y note above is the bug that causes), so letting
-    // LVGL stack the rows keeps the digits and their box together on both.
-    ap_shelf_clock = lv_obj_create(panel_art);
-    lv_obj_remove_style_all(ap_shelf_clock);
-    lv_obj_set_size(ap_shelf_clock, SX(AP_ART), SY(AP_SHELF_H));
-    lv_obj_set_pos(ap_shelf_clock, 0, SY(AP_SHELF_Y));
-    lv_obj_set_scrollable(ap_shelf_clock, false);
-    lv_obj_set_clickable(ap_shelf_clock, false);
-    lv_obj_set_style_pad_left(ap_shelf_clock, SX(AP_SHELF_PAD), 0);
-    lv_obj_set_style_pad_right(ap_shelf_clock, SX(AP_SHELF_PAD), 0);
-    lv_obj_set_style_pad_top(ap_shelf_clock, SY(14), 0);
-    // Two columns: time + date on the left, weather on the right, pushed apart.
-    // The shelf is 344 wide and the time only needs about 130 of it, so the
-    // right half was dead space - which is what makes the weather worth adding
-    // here rather than stacking it under the date.
-    lv_obj_set_flex_flow(ap_shelf_clock, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(ap_shelf_clock, LV_FLEX_ALIGN_SPACE_BETWEEN,
-                          LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-    lv_obj_set_hidden(ap_shelf_clock, true);   // shelfSwapCb owns visibility
-
-    lv_obj_t* clk_left = lv_obj_create(ap_shelf_clock);
-    lv_obj_remove_style_all(clk_left);
-    lv_obj_set_size(clk_left, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_scrollable(clk_left, false);
-    lv_obj_set_flex_flow(clk_left, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(clk_left, LV_FLEX_ALIGN_START,
-                          LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-    lv_obj_set_style_pad_row(clk_left, SY(2), 0);
-
-    // Time + AM/PM on one baseline. A row container rather than absolute
-    // positions because the digits change width ("9:05" vs "12:45") and the
-    // meridiem has to follow them.
-    lv_obj_t* clk_row = lv_obj_create(clk_left);
-    lv_obj_remove_style_all(clk_row);
-    lv_obj_set_width(clk_row, LV_SIZE_CONTENT);
-    lv_obj_set_height(clk_row, lv_font_get_line_height(&font_text_48));
-    lv_obj_set_scrollable(clk_row, false);
-    lv_obj_set_flex_flow(clk_row, LV_FLEX_FLOW_ROW);
-    // Cross-axis END puts the small meridiem on the big digits' baseline
-    // instead of floating at their cap height.
-    lv_obj_set_flex_align(clk_row, LV_FLEX_ALIGN_START,
-                          LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    lv_obj_set_style_pad_column(clk_row, SX(8), 0);
-
-    ap_clk_time = ambLabel(clk_row, &font_text_48, AMB_TEXT_HI, "--:--");
-    // Tightened: at 48px Montserrat's default tracking makes a 5-glyph time read
-    // as five separate numbers rather than one reading.
-    lv_obj_set_style_text_letter_space(ap_clk_time, -1, 0);
-
-    ap_clk_ampm = ambCaption(clk_row, AMB_TEXT3, "", 2);
-    // Lifted off the baseline so it sits with the digits' lower half rather than
-    // hanging below them, which is where a descender-free glyph lands.
-    lv_obj_set_style_pad_bottom(ap_clk_ampm, SY(10), 0);
-
-    // "SUNDAY 05 OCTOBER" - same formatting as the Amber screensaver face, so
-    // the two clocks in this product read as the same clock.
-    ap_clk_date = ambCaption(clk_left, AMB_TEXT3, "", 3);
-
-    // ── Weather, right column ───────────────────────────────────────────
-    // DISPLAY ONLY. clock_wx_* is filled by clockBgTask, which is created on
-    // screensaver entry and exits on leave, so these are the values from the
-    // last time the clock screen was up. Deliberately NOT fetched from here:
-    // that would put an HTTPS call on the player screen, and every network path
-    // in this project goes through the SDIO crash-defence cooldowns for reasons
-    // documented in sdioPreWait(). A stale temperature is worth far less than
-    // the risk of adding a new radio path to the busiest screen.
-    //
-    // Hidden outright when there is nothing real to show - a weather slot
-    // reading "--°" looks broken, whereas time and date alone look finished.
-    ap_clk_wx = lv_obj_create(ap_shelf_clock);
-    lv_obj_remove_style_all(ap_clk_wx);
-    lv_obj_set_size(ap_clk_wx, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_scrollable(ap_clk_wx, false);
-    lv_obj_set_flex_flow(ap_clk_wx, LV_FLEX_FLOW_COLUMN);
-    // Cross-axis END right-aligns the icon over the temperature, so the column
-    // has a clean right edge against the shelf padding.
-    lv_obj_set_flex_align(ap_clk_wx, LV_FLEX_ALIGN_START,
-                          LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    lv_obj_set_style_pad_row(ap_clk_wx, SY(2), 0);
-    lv_obj_set_style_pad_top(ap_clk_wx, SY(4), 0);
-    lv_obj_set_hidden(ap_clk_wx, true);
-
-    ap_clk_wx_icon = ambLabel(ap_clk_wx, &font_icon_wx_32, AMB_TEXT2, "");
-    ap_clk_wx_temp = ambLabel(ap_clk_wx, &font_text_20,    AMB_TEXT,  "");
-
-    // Seconds, as a hairline that fills across the minute. Lifted straight from
-    // the Amber face (AF_SEC_W) - it is the detail that makes a static time
-    // feel live without a ticking colon redrawing 5 glyphs every second.
-    // IGNORE_LAYOUT keeps both out of the flex column so they can hold the
-    // bottom edge regardless of how tall the rows above come out.
-    ap_clk_sec = nullptr;
-    {
-        lv_obj_t* groove = ambRect(ap_shelf_clock, shelf_w, 1, AMB_LINE);
-        lv_obj_add_flag(groove, LV_OBJ_FLAG_IGNORE_LAYOUT);
-        // X offset 0: lv_obj_align() resolves against the parent's CONTENT area,
-        // which the pad_left above has already inset by AP_SHELF_PAD. Passing
-        // the pad again here would indent it twice.
-        lv_obj_align(groove, LV_ALIGN_BOTTOM_LEFT, 0, -SY(16));
-
-        ap_clk_sec = ambRect(ap_shelf_clock, shelf_w, 1, AMB_ACCENT);
-        lv_obj_add_flag(ap_clk_sec, LV_OBJ_FLAG_IGNORE_LAYOUT);
-        lv_obj_align(ap_clk_sec, LV_ALIGN_BOTTOM_LEFT, 0, -SY(16));
-    }
+    // Same box as the other two shelf occupants; geometry unchanged by the
+    // refactor into apClockBuild().
+    apClockBuild(panel_art, ap_shelf_clk,
+                 { 0, SY(AP_SHELF_Y), SX(AP_ART), SY(AP_SHELF_H),
+                   SX(AP_SHELF_PAD), SY(14), SY(2), SY(16), false });
 
     // ── Lyrics on/off ───────────────────────────────────────────────────────
     // Moved here from the header, where it was an "LRC" indicator. It is a real
@@ -1001,39 +958,15 @@ void buildAmberPlayer() {
     lv_obj_set_style_text_color(ico_play, AMB_ON_ACCENT, 0);
     lv_obj_center(ico_play);
 
-    // ── Top strip: time, date, weather over the artwork ─────────────────────
-    // Created after the transport so it draws over the art. One flex row, NOT
-    // clickable: a tap on it falls through to img_album (ev_album_tap), because
-    // lv_obj_hit_test() skips non-clickable objects. stripTick() owns text and
-    // visibility. A file static rather than a mode-handler global, so radio,
-    // line-in and TV mode, which hide named widgets only, leave it alone.
-    ap_strip = lv_obj_create(panel_art);
-    lv_obj_remove_style_all(ap_strip);
-    lv_obj_set_size(ap_strip, SMIN(AP_ART), SMIN(AP_STRIP_H));
-    lv_obj_set_pos(ap_strip, 0, 0);
-    lv_obj_set_style_bg_color(ap_strip, AMB_BG, 0);
-    lv_obj_set_style_bg_opa(ap_strip, LV_OPA_60, 0);
-    lv_obj_set_style_pad_hor(ap_strip, SMIN(12), 0);
-    lv_obj_set_scrollable(ap_strip, false);
-    lv_obj_set_clickable(ap_strip, false);
-    lv_obj_set_flex_flow(ap_strip, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(ap_strip, LV_FLEX_ALIGN_SPACE_BETWEEN,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    ap_strip_time = ambLabel(ap_strip, &font_text_16, AMB_TEXT, "--:--");
-    ap_strip_date = ambLabel(ap_strip, &font_text_14, AMB_TEXT2, "");
-    ap_strip_wx = lv_obj_create(ap_strip);
-    lv_obj_remove_style_all(ap_strip_wx);
-    lv_obj_set_size(ap_strip_wx, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_scrollable(ap_strip_wx, false);
-    lv_obj_set_clickable(ap_strip_wx, false);
-    lv_obj_set_flex_flow(ap_strip_wx, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(ap_strip_wx, LV_FLEX_ALIGN_START,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(ap_strip_wx, SMIN(4), 0);
-    ap_strip_wx_icon = ambLabel(ap_strip_wx, &font_icon_wx_32, AMB_TEXT2, "");
-    ap_strip_wx_temp = ambLabel(ap_strip_wx, &font_text_14, AMB_TEXT, "");
-    lv_obj_set_hidden(ap_strip_wx, true);
-    lv_obj_set_hidden(ap_strip, true);   // until something is playing
+    // ── Top clock: time, date, weather over the artwork ─────────────────────
+    // Created after the transport so it draws over the art. Not clickable: a tap
+    // falls through to img_album (ev_album_tap), because lv_obj_hit_test() skips
+    // non-clickable objects. topClockTick() owns visibility. A file static rather
+    // than a mode-handler global, so radio, line-in and TV mode, which hide named
+    // widgets only, leave it alone. Design.md section A: SMIN(344) x SMIN(96).
+    apClockBuild(panel_art, ap_top_clk,
+                 { 0, 0, SMIN(AP_ART), SMIN(AP_TOPCLK_H),
+                   SMIN(20), SMIN(8), SMIN(2), SMIN(6), true });
 
     ap_shelf_timer = lv_timer_create(shelfSwapCb, 200, nullptr);
 
@@ -1306,5 +1239,8 @@ void buildAmberPlayer() {
     // parented to the screen rather than to a panel — setLineInMode() and
     // setTvAudioMode() hide panel children wholesale, which would take an open
     // overlay down with them.
+    // Wi-Fi badge: parent is the screen, above the panels, under the overlays.
+    wifiBadgeCreate(scr_main);
+
     amberBuildOverlays(scr_main);
 }

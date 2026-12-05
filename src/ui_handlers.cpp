@@ -201,11 +201,11 @@ void ev_lyrics_toggle(lv_event_t* e) {
     updateLyricsStatus();
 }
 
-// Touching the album art while music plays opens the Favorites list.
+// Touching the album art (or its placeholder) opens the Sources screen in every theme
+// and play state. Back is the Settings rail's close button (ev_back_main -> scr_main).
 void ev_album_tap(lv_event_t* e) {
     (void)e;
-    if (!ui_playing) return;
-    openFavoritesScreen();
+    if (scr_sources) lv_screen_load(scr_sources);
 }
 
 void ev_prev(lv_event_t* e) {

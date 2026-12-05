@@ -359,6 +359,10 @@ void ev_ota_settings(lv_event_t *e);
 // Runs work(arg) on a one-shot internal-stack task, then done(arg) on the LVGL task
 // (done may be NULL). work must not call lv_*. False: nothing was started.
 bool uiOffloadStart(const char* name, uint32_t stack, void (*work)(void*), void (*done)(void*), void* arg);
+// Amber player Wi-Fi badge (src/screens/ui_wifi_badge.cpp). Create once per player build;
+// wifiBadgeDeleted() runs when that screen is deleted and clears the timer and statics.
+lv_obj_t* wifiBadgeCreate(lv_obj_t* parent);
+void wifiBadgeDeleted(void);
 // Speaker scan (plus group refresh when with_groups) on its own task; done(count)
 // runs on the LVGL task. False if a scan is already running or the task failed.
 bool speakerScanBusy();
