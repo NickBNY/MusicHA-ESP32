@@ -30,6 +30,7 @@
 #include "amber_icons.h"
 #include "amber.h"
 #include "ui_settings_card.h"
+#include "ui_idle.h"
 
 // ── Frame geometry, 800x480 design space ────────────────────────────────────
 #define SB_RAIL_W     216
@@ -139,13 +140,23 @@ static void sbDockWrite(SbDock& d) {
     }
 }
 
-static void sbDockTick(lv_timer_t*) {
+static void sbDockTick(lv_timer_t* self) {
     lv_obj_t* active = lv_screen_active();
     for (uint8_t i = 0; i < sb_dock_count; i++) {
         if (sb_docks[i].screen != active) continue;
         sbDockWrite(sb_docks[i]);
         return;   // only ever one active screen
     }
+    // No dock screen is showing (player or another theme is up): nothing to
+    // refresh. Drop the timer; the next dock screen's SCREEN_LOADED recreates it.
+    lv_timer_delete(self);
+    sb_dock_timer = nullptr;
+}
+// Create the refresh timer if absent. Called when a dock screen has loaded.
+static void sbDockTimerEnsure() {
+    static bool idle_attached = false;
+    if (!sb_dock_timer) sb_dock_timer = lv_timer_create(sbDockTick, 500, nullptr);
+    if (!idle_attached) { ui_idle::attach(&sb_dock_timer); idle_attached = true; }
 }
 
 // A settings screen is never deleted in normal operation, but themeSet() and any
@@ -273,7 +284,11 @@ static void buildDock(lv_obj_t* screen) {
         if (lv_event_get_code(e) != LV_EVENT_SCREEN_LOADED) return;
         lv_obj_t* scr = (lv_obj_t*)lv_event_get_target(e);
         for (uint8_t i = 0; i < sb_dock_count; i++)
-            if (sb_docks[i].screen == scr) { sbDockWrite(sb_docks[i]); return; }
+            if (sb_docks[i].screen == scr) {
+                sbDockWrite(sb_docks[i]);
+                sbDockTimerEnsure();
+                return;
+            }
     }, LV_EVENT_SCREEN_LOADED, nullptr);
 
     // And once now, so the very first paint is already correct.
@@ -282,7 +297,6 @@ static void buildDock(lv_obj_t* screen) {
 
     lv_obj_add_event_cb(screen, sbDockScreenDeleted, LV_EVENT_DELETE, nullptr);
 
-    if (!sb_dock_timer) sb_dock_timer = lv_timer_create(sbDockTick, 500, nullptr);
 }
 
 // ============================================================================
