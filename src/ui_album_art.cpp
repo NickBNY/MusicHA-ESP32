@@ -1181,7 +1181,11 @@ void albumArtTask(void* param) {
             // Sleep until requestAlbumArt() notifies, or ART_IDLE_WAIT_MS passes. The
             // timeout is what keeps the shutdown and DMA-recovery flag checks at the
             // top of this loop prompt: nothing notifies for those.
-            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ART_IDLE_WAIT_MS));
+            // While art_download_in_progress is still set, keep the original 100 ms
+            // cadence so the flag clears and polling resumes with the old latency.
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(art_download_in_progress
+                                                       ? ART_CHECK_INTERVAL_MS
+                                                       : ART_IDLE_WAIT_MS));
             continue;
         }
         if (url[0] != '\0') {
