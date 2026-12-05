@@ -17,6 +17,7 @@
  */
 
 #include "ui_common.h"
+#include "ui_idle.h"
 #include "ui_fonts.h"
 #include "amber.h"
 #include "amber_icons.h"
@@ -503,6 +504,7 @@ lv_obj_t* volumeRingCreate(lv_obj_t* parent, int x_right, int y_top) {
     lv_obj_set_clickable(R.mute_hint, false);
     lv_obj_set_hidden(R.mute_hint, true);
     R.timer = lv_timer_create(ringTick, TICK_IDLE_MS, nullptr);
+    ui_idle::attach(&R.timer);   // R lives at a fixed address (resetRing re-news in place)
     tick(nowMs());
     return R.root;
 }

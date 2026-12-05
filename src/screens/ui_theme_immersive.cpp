@@ -25,6 +25,7 @@
  */
 
 #include "ui_common.h"
+#include "ui_idle.h"
 #include "lyrics.h"
 #include "ui_icons.h"
 #include "ui_theme.h"        // amberBuildOverlays() - the queue drawer / rooms modal
@@ -530,6 +531,7 @@ void buildImmersivePlayer() {
     createLyricsOverlay(sink);
 
     im_timer = lv_timer_create(im_tick, 120, NULL);
+    ui_idle::attach(&im_timer);   // paused while dimmed or on the clock screen
 
     // ── Control bar — flat, flush to the bottom edge ────────────────────────
     lv_obj_t* bar = lv_obj_create(panel_right);

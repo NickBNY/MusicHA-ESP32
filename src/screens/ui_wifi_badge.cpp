@@ -11,6 +11,7 @@
  * this strip, and a tap there must still reach the gear.
  */
 #include "ui_common.h"
+#include "ui_idle.h"
 #include "ui_fonts.h"
 #include "amber.h"
 #include "sonos_sync.h"
@@ -141,6 +142,7 @@ lv_obj_t* wifiBadgeCreate(lv_obj_t* parent) {
     wbg_shown = -2;
     wbgPaint(wifibadge::litBars(0, WiFi.status() == WL_CONNECTED, s_have));
     wbg_timer = lv_timer_create(wbgTick, 500, nullptr);
+    ui_idle::attach(&wbg_timer);   // paused while dimmed or on the clock screen
     return wbg_box;
 }
 
