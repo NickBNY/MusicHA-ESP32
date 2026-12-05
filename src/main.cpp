@@ -1336,5 +1336,9 @@ void loop() {
     // signal - if the firmware panics or hangs before then, loop() stops running,
     // nothing confirms, and the bootloader reverts on the next boot.
     confirmOtaIfDue();
-    vTaskDelay(pdMS_TO_TICKS(100));
+    // 1 s is enough: OTA_TRIAL_MS is tens of seconds, so confirming up to a second
+    // late changes nothing, and a hang still stops this task ticking. The 100 ms
+    // cadence is kept only while a trial image waits for confirmation, so that
+    // path behaves as before. A normal boot has no trial and waits 1 s throughout.
+    vTaskDelay(pdMS_TO_TICKS((s_ota_on_trial && !s_ota_confirmed) ? 100 : 1000));
 }
