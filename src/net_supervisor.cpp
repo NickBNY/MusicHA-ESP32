@@ -65,6 +65,7 @@ static const uint32_t LATCH_ART = 1, LATCH_PHOTO = 2, LATCH_LYRICS = 4;
 static bool     s_have_creds = false;        // saved credentials exist (never restart without)
 static uint32_t s_wifi_down_since = 0;       // stamp() of when Wi-Fi went down, 0 = up
 static uint32_t s_wifi_last_look = 0;
+static uint32_t s_wifi_eligible_since = 0;   // countdown start, 0 = not counting
 static volatile uint32_t s_wifi_restart_secs = 0;   // read by mainAppTask for the on-screen notice
 // DMA trend: three consecutive falling samples near the floor.
 static uint32_t s_dma_prev[3] = {0, 0, 0};
@@ -246,6 +247,7 @@ static void wifiBootTick(uint32_t now) {
     s_wifi_last_look = stamp(now);
     if (WiFi.status() == WL_CONNECTED) {
         s_wifi_down_since = 0;
+        s_wifi_eligible_since = 0;
         s_wifi_restart_secs = 0;
         if (!wifi_creds_need_save) s_have_creds = true;   // connected and persisted
         return;
@@ -253,7 +255,7 @@ static void wifiBootTick(uint32_t now) {
     if (s_wifi_down_since == 0) s_wifi_down_since = stamp(now);
     const uint32_t uptimeS = now / 1000u;
     const WifiBootDecision d = wifiBootDecide(
-        s_have_creds, false, ota_in_progress, wifi_user_op_in_progress,
+        s_wifi_eligible_since, now, s_have_creds, false, ota_in_progress, wifi_user_op_in_progress,
         ageOf(now, s_wifi_down_since), sonos_sync::untouchedMs(now, last_touch_time),
         MEM_REBOOT_IDLE_MS, s_guard, uptimeS);
     s_wifi_restart_secs = (d.action == WB_COUNTDOWN) ? d.secondsLeft : 0;

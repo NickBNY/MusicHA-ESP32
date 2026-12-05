@@ -244,82 +244,131 @@ void test_status_text(void) {
 }
 
 // ── wifiBootDecide ──────────────────────────────────────────────────────────
-static WifiBootDecision wb(bool creds, bool up, bool ota, bool userOp, uint32_t downMs,
-                           uint32_t untouched, const RestartGuard& g, uint32_t uptimeS = 200) {
-    return wifiBootDecide(creds, up, ota, userOp, downMs, untouched, 30000, g, uptimeS);
-}
+// One evaluation per call; the tracker is shared across calls like the supervisor's static.
+struct WbSim {
+    uint32_t eligible = 0;
+    uint32_t now = 1000;
+    WifiBootDecision at(bool creds, bool up, bool ota, bool userOp, uint32_t downMs,
+                        uint32_t untouched, const RestartGuard& g, uint32_t uptimeS = 200) {
+        return wifiBootDecide(eligible, now, creds, up, ota, userOp, downMs, untouched, 30000, g, uptimeS);
+    }
+};
 void test_wifi_boot_waits_for_grace(void) {
     const RestartGuard g = {0, 0};
-    TEST_ASSERT_EQUAL(WB_NONE, wb(true, false, false, false, 0, 99999, g).action);
-    TEST_ASSERT_EQUAL(WB_NONE, wb(true, false, false, false, WIFI_BOOT_GRACE_MS - 1, 99999, g).action);
-    TEST_ASSERT_EQUAL(WB_COUNTDOWN, wb(true, false, false, false, WIFI_BOOT_GRACE_MS, 99999, g).action);
+    WbSim w;
+    TEST_ASSERT_EQUAL(WB_NONE, w.at(true, false, false, false, 0, 99999, g).action);
+    TEST_ASSERT_EQUAL(WB_NONE, w.at(true, false, false, false, WIFI_BOOT_GRACE_MS - 1, 99999, g).action);
+    TEST_ASSERT_EQUAL(WB_COUNTDOWN, w.at(true, false, false, false, WIFI_BOOT_GRACE_MS, 99999, g).action);
 }
 void test_wifi_boot_countdown_seconds_10_to_1_then_restart(void) {
     const RestartGuard g = {0, 0};
+    WbSim w;
+    uint32_t down = WIFI_BOOT_GRACE_MS;
     for (uint32_t s = 10; s >= 1; s--) {
-        // The last ms of each second still reads s, the first ms of the next reads s-1.
-        const uint32_t at = WIFI_BOOT_GRACE_MS + (10 - s) * 1000u;
-        const WifiBootDecision d = wb(true, false, false, false, at, 99999, g);
+        const WifiBootDecision d = w.at(true, false, false, false, down, 99999, g);
         TEST_ASSERT_EQUAL(WB_COUNTDOWN, d.action);
         TEST_ASSERT_EQUAL_UINT32(s, d.secondsLeft);
-        TEST_ASSERT_EQUAL_UINT32(s, wb(true, false, false, false, at + 999, 99999, g).secondsLeft);
+        w.now += 999; down += 999;   // the last ms of the second still reads s
+        TEST_ASSERT_EQUAL_UINT32(s, w.at(true, false, false, false, down, 99999, g).secondsLeft);
+        w.now += 1; down += 1;
     }
-    TEST_ASSERT_EQUAL(WB_RESTART, wb(true, false, false, false,
-                                     WIFI_BOOT_GRACE_MS + WIFI_BOOT_COUNTDOWN_MS, 99999, g).action);
-    TEST_ASSERT_EQUAL(WB_RESTART, wb(true, false, false, false, 10u * 60u * 1000u, 99999, g).action);
+    TEST_ASSERT_EQUAL(WB_RESTART, w.at(true, false, false, false, down, 99999, g).action);
 }
 void test_wifi_boot_no_credentials_never_restarts(void) {
     const RestartGuard g = {0, 0};
-    TEST_ASSERT_EQUAL(WB_NONE, wb(false, false, false, false, 3600000, 99999, g).action);
+    WbSim w;
+    TEST_ASSERT_EQUAL(WB_NONE, w.at(false, false, false, false, 3600000, 99999, g).action);
 }
 void test_wifi_boot_link_back_cancels(void) {
     const RestartGuard g = {0, 0};
+    WbSim w;
     const uint32_t mid = WIFI_BOOT_GRACE_MS + 5000;
-    TEST_ASSERT_EQUAL(WB_COUNTDOWN, wb(true, false, false, false, mid, 99999, g).action);
-    TEST_ASSERT_EQUAL(WB_NONE, wb(true, true, false, false, mid, 99999, g).action);
-    TEST_ASSERT_EQUAL(WB_NONE, wb(true, true, false, false, 600000, 99999, g).action);
+    TEST_ASSERT_EQUAL(WB_COUNTDOWN, w.at(true, false, false, false, mid, 99999, g).action);
+    TEST_ASSERT_EQUAL(WB_NONE, w.at(true, true, false, false, mid, 99999, g).action);
+    TEST_ASSERT_EQUAL_UINT32(0, w.eligible);
+    w.now += 20000;
+    TEST_ASSERT_EQUAL(WB_NONE, w.at(true, true, false, false, 600000, 99999, g).action);
+}
+// A veto that lifts late must still give the full 10 s notice before any restart.
+static void expect_full_notice_after_veto(bool ota, bool userOp, uint32_t untouchedVetoed, uint32_t untouchedOk) {
+    const RestartGuard g = {0, 0};
+    WbSim w;
+    const uint32_t down = 600000;   // disconnected far past grace + countdown
+    TEST_ASSERT_EQUAL(WB_NONE, w.at(true, false, ota, userOp, down, untouchedVetoed, g).action);
+    w.now += 1000;
+    const WifiBootDecision d = w.at(true, false, false, false, down, untouchedOk, g);
+    TEST_ASSERT_EQUAL(WB_COUNTDOWN, d.action);
+    TEST_ASSERT_EQUAL_UINT32(10, d.secondsLeft);
+    w.now += 9000;
+    TEST_ASSERT_EQUAL(WB_COUNTDOWN, w.at(true, false, false, false, down, untouchedOk, g).action);
+    w.now += 1000;
+    TEST_ASSERT_EQUAL(WB_RESTART, w.at(true, false, false, false, down, untouchedOk, g).action);
 }
 void test_wifi_boot_ota_and_user_wifi_setup_veto(void) {
-    const RestartGuard g = {0, 0};
-    TEST_ASSERT_EQUAL(WB_NONE, wb(true, false, true, false, 600000, 99999, g).action);
-    TEST_ASSERT_EQUAL(WB_NONE, wb(true, false, false, true, 600000, 99999, g).action);
+    expect_full_notice_after_veto(true, false, 99999, 99999);
+    expect_full_notice_after_veto(false, true, 99999, 99999);
 }
 void test_wifi_boot_touch_postpones(void) {
+    expect_full_notice_after_veto(false, false, 29999, 30000);
+}
+void test_wifi_boot_veto_during_countdown_cancels_and_restarts_notice(void) {
     const RestartGuard g = {0, 0};
-    TEST_ASSERT_EQUAL(WB_NONE, wb(true, false, false, false, 600000, 29999, g).action);
-    TEST_ASSERT_EQUAL(WB_RESTART, wb(true, false, false, false, 600000, 30000, g).action);
+    WbSim w;
+    const uint32_t down = WIFI_BOOT_GRACE_MS;
+    TEST_ASSERT_EQUAL(WB_COUNTDOWN, w.at(true, false, false, false, down, 99999, g).action);
+    w.now += 8000;
+    TEST_ASSERT_EQUAL(WB_COUNTDOWN, w.at(true, false, false, false, down + 8000, 99999, g).action);
+    w.now += 1000;   // user touches the panel: cancel
+    TEST_ASSERT_EQUAL(WB_NONE, w.at(true, false, false, false, down + 9000, 0, g).action);
+    w.now += 5000;   // idle again: the notice starts over at 10 s, no immediate restart
+    const WifiBootDecision d = w.at(true, false, false, false, down + 14000, 99999, g);
+    TEST_ASSERT_EQUAL(WB_COUNTDOWN, d.action);
+    TEST_ASSERT_EQUAL_UINT32(10, d.secondsLeft);
 }
 void test_wifi_boot_loop_guard_blocks_and_reopens(void) {
     RestartGuard g = {0, 0};
-    TEST_ASSERT_EQUAL(WB_RESTART, wb(true, false, false, false, 600000, 99999, g, 200).action);
+    uint32_t down = 600000;
+    {   WbSim w;   // eligible, full notice, restart
+        TEST_ASSERT_EQUAL(WB_COUNTDOWN, w.at(true, false, false, false, down, 99999, g, 200).action);
+        w.now += WIFI_BOOT_COUNTDOWN_MS;
+        TEST_ASSERT_EQUAL(WB_RESTART, w.at(true, false, false, false, down, 99999, g, 200).action); }
     recordRestart(g, 200);
     TEST_ASSERT_EQUAL_UINT32(1, g.count);
-    // One restart in the window: still allowed, from a run younger than 10 minutes.
-    TEST_ASSERT_EQUAL(WB_RESTART, wb(true, false, false, false, 600000, 99999, g, 200).action);
+    {   WbSim w;   // one restart in the window: still allowed
+        TEST_ASSERT_EQUAL(WB_COUNTDOWN, w.at(true, false, false, false, down, 99999, g, 200).action); }
     recordRestart(g, 200);
     TEST_ASSERT_EQUAL_UINT32(2, g.count);
-    // Two in six hours: blocked, and no countdown is shown either.
-    TEST_ASSERT_EQUAL(WB_NONE, wb(true, false, false, false, 600000, 99999, g, 200).action);
-    TEST_ASSERT_EQUAL(WB_NONE, wb(true, false, false, false, WIFI_BOOT_GRACE_MS + 1000, 99999, g, 200).action);
-    // The window ends 6 h after the first of the two (ageS counts from the run start).
-    TEST_ASSERT_EQUAL(WB_NONE, wb(true, false, false, false, 600000, 99999, g, RESTART_WINDOW_S - g.ageS - 1).action);
-    TEST_ASSERT_EQUAL(WB_RESTART, wb(true, false, false, false, 600000, 99999, g, RESTART_WINDOW_S - g.ageS).action);
+    {   WbSim w;   // two in six hours: blocked, and no countdown is shown either
+        TEST_ASSERT_EQUAL(WB_NONE, w.at(true, false, false, false, down, 99999, g, 200).action);
+        TEST_ASSERT_EQUAL(WB_NONE, w.at(true, false, false, false, WIFI_BOOT_GRACE_MS + 1000, 99999, g, 200).action);
+        TEST_ASSERT_EQUAL(WB_NONE, w.at(true, false, false, false, down, 99999, g, RESTART_WINDOW_S - g.ageS - 1).action);
+        // The window ends 6 h after the first of the two: the notice runs first, then the restart.
+        w.now += 1000;
+        TEST_ASSERT_EQUAL(WB_COUNTDOWN, w.at(true, false, false, false, down, 99999, g, RESTART_WINDOW_S - g.ageS).action);
+        w.now += WIFI_BOOT_COUNTDOWN_MS;
+        TEST_ASSERT_EQUAL(WB_RESTART, w.at(true, false, false, false, down, 99999, g, RESTART_WINDOW_S - g.ageS).action); }
 }
 void test_wifi_boot_ignores_uptime_floor(void) {
     const RestartGuard g = {0, 0};
+    WbSim w;
     TEST_ASSERT_TRUE(RESTART_MIN_UPTIME_S > 200);
-    TEST_ASSERT_EQUAL(WB_RESTART, wb(true, false, false, false, 600000, 99999, g, 200).action);
+    TEST_ASSERT_EQUAL(WB_COUNTDOWN, w.at(true, false, false, false, 600000, 99999, g, 200).action);
 }
 void test_wifi_boot_survives_clock_wrap_in_input(void) {
     // disconnectedMs is computed with sonos_sync's wrap-safe subtraction by the caller.
     const RestartGuard g = {0, 0};
+    WbSim w;
     const uint32_t since = 0xFFFFF000u, now = since + WIFI_BOOT_GRACE_MS + 3000u;   // wraps past 0
     TEST_ASSERT_TRUE(now < since);
-    const WifiBootDecision d = wb(true, false, false, false, (uint32_t)(now - since), 99999, g);
-    TEST_ASSERT_EQUAL(WB_COUNTDOWN, d.action);
-    TEST_ASSERT_EQUAL_UINT32(7, d.secondsLeft);
+    w.now = now;
+    TEST_ASSERT_EQUAL(WB_COUNTDOWN, w.at(true, false, false, false, (uint32_t)(now - since), 99999, g).action);
+    w.now = 0xFFFFFFF0u;   // countdown started just before the wrap, ends just after it
+    w.eligible = 0;
+    TEST_ASSERT_EQUAL_UINT32(10, w.at(true, false, false, false, WIFI_BOOT_GRACE_MS, 99999, g).secondsLeft);
+    w.now += 5000;   // wraps
+    TEST_ASSERT_TRUE(w.now < 0xFFFFFFF0u);
+    TEST_ASSERT_EQUAL_UINT32(5, w.at(true, false, false, false, WIFI_BOOT_GRACE_MS, 99999, g).secondsLeft);
 }
-
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_stalled_basic);
@@ -351,6 +400,7 @@ int main(int, char**) {
     RUN_TEST(test_wifi_boot_link_back_cancels);
     RUN_TEST(test_wifi_boot_ota_and_user_wifi_setup_veto);
     RUN_TEST(test_wifi_boot_touch_postpones);
+    RUN_TEST(test_wifi_boot_veto_during_countdown_cancels_and_restarts_notice);
     RUN_TEST(test_wifi_boot_loop_guard_blocks_and_reopens);
     RUN_TEST(test_wifi_boot_ignores_uptime_floor);
     RUN_TEST(test_wifi_boot_survives_clock_wrap_in_input);

@@ -165,15 +165,22 @@ struct WifiBootDecision {
     WifiBootAction action;
     uint32_t       secondsLeft;   // WB_COUNTDOWN only, 10..1
 };
-inline WifiBootDecision wifiBootDecide(bool haveCreds, bool wifiUp, bool otaBusy, bool userOpBusy,
+// eligibleSince: stamp() of when the decision first became eligible, 0 = not eligible.
+// The countdown runs from that moment, not from the disconnect time, so a veto that
+// lifts late (touch idle, OTA done, Wi-Fi setup over, guard window ended) always
+// gets the full on-screen notice first. Any veto resets it.
+inline WifiBootDecision wifiBootDecide(uint32_t& eligibleSince, uint32_t now,
+                                       bool haveCreds, bool wifiUp, bool otaBusy, bool userOpBusy,
                                        uint32_t disconnectedMs, uint32_t untouchedMs, uint32_t idleMs,
                                        const RestartGuard& g, uint32_t uptimeS) {
     const WifiBootDecision none = { WB_NONE, 0 };
-    if (!haveCreds || wifiUp || otaBusy || userOpBusy) return none;
-    if (untouchedMs < idleMs) return none;
-    if (limitReached(g, uptimeS)) return none;
-    if (disconnectedMs < WIFI_BOOT_GRACE_MS) return none;
-    const uint32_t into = disconnectedMs - WIFI_BOOT_GRACE_MS;
+    if (!haveCreds || wifiUp || otaBusy || userOpBusy || untouchedMs < idleMs ||
+        limitReached(g, uptimeS) || disconnectedMs < WIFI_BOOT_GRACE_MS) {
+        eligibleSince = 0;
+        return none;
+    }
+    if (eligibleSince == 0) eligibleSince = now ? now : 1u;
+    const uint32_t into = now - eligibleSince;   // unsigned: wrap-safe
     if (into >= WIFI_BOOT_COUNTDOWN_MS) return { WB_RESTART, 0 };
     return { WB_COUNTDOWN, (WIFI_BOOT_COUNTDOWN_MS - into + 999u) / 1000u };
 }
