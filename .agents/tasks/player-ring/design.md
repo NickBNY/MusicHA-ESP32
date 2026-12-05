@@ -103,6 +103,34 @@ release. Volume confirmation reuses `action_fb` timings: CONFIRMED_MS 700, FAILE
 
 See decision 9. No UI change in the logic and adapter step.
 
+## G. Volume feedback on the panel
+
+Every volume change gets visible feedback: ring drag, tap-cycled per-speaker target, group versus
+member, mute, and relative steps. State lives in `vring::RingFeedback` (framework-free, host-tested
+in test_volume_ring). The one 200 ms ring timer reads it and paints. All effects are finite or loop
+only while PENDING, which `VolConfirm` ends within 6000 ms.
+
+1. Instant local response (DRAG): ring fill, big centre number and target name follow the finger
+   with no wait, plus a glow on the active arc end (`glow()`).
+2. Pending (PENDING, from release until the speaker confirms): thin spinner sweep on the ring
+   (`spinnerDeg`, 1200 ms per turn) and the centre number pulsing (`pulse`, 600 ms triangle). The
+   confirmation comes from `uiso::volumeState()` (pending/confirmed/failed in the Sonos API
+   contract), or the `VolConfirm` fallback inside the adapter.
+3. Confirmed (CONFIRMED): ring flash fading over `action_fb::CONFIRMED_MS` (700 ms, `flash`) and the
+   number settles on the speaker's own reading.
+4. Failed (FAILED, `action_fb::FAILED_MS` 1800 ms hold): shake (`shakeDx`, 320 ms, +/-4 design px
+   scaled with SX), dimmed ring, small text "Speaker did not respond", and the value snaps back to
+   the speaker's real reading.
+5. Per-speaker: `FeedbackSet` keeps one machine per target (slot 0 group, slot k+1 member k), so a
+   tap-cycled member shows its own name with its own pending/confirmed state.
+6. Mute (`beginMute`, tolerance 0 on the 1/0 mute reading) and relative steps (`beginRelative`,
+   shown at once, clamped 0..100) use the same machine.
+
+Painting rules for FEAT-003: no new colour literals (AMB_* only); flash uses AMB_ACCENT, failure
+text uses the existing error/dim palette entry; the error text sits in the free line under the
+number, `font_text_12`, one line, bounded width. The shake moves the ring group by `SX(shakeDx)` and
+returns to 0 when it ends.
+
 ## Sources note
 
 The art tap target is `scr_sources`. The Plex row is added by another workflow. Back is the
