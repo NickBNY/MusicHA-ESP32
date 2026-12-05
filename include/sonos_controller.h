@@ -10,6 +10,7 @@
 #include "freertos/task.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
+#include "sonos_volume_logic.h"
 
 #define MAX_SONOS_DEVICES 32
 #define QUEUE_ITEMS_MAX 50  // Keep at 50 for stable performance
@@ -79,7 +80,10 @@ struct SonosDevice {
 
     // Playback state
     bool isPlaying;
-    int volume;
+    int volume;              // what the UI shows for the selected speaker: the GROUP volume when
+                             // it is in a multi-speaker group, its own (room) volume otherwise
+    int roomVolume = -1;     // this speaker's own Master volume; -1 until read or set
+    int groupVolumeCache = -1;  // on a coordinator: the group volume last read or set; -1 unknown
     bool isMuted;
     bool shuffleMode;
     String repeatMode;       // "NONE", "ONE", "ALL"
@@ -174,8 +178,12 @@ private:
     // shared currentDeviceIndex that the polling task reads concurrently.
     // out_code, when given, receives this call's HTTP result. Use it instead of
     // lastSoapHttpCode() whenever the value decides anything - see below.
+    //
+    // mutexTimeoutMs: how long to wait for network_mutex; 0 means the default
+    // NETWORK_MUTEX_TIMEOUT_MS. The volume pump passes 1500 so it retries rather
+    // than sitting behind a long download for 5 s.
     String sendSOAP(SonosDevice* dev, const char* service, const char* action,
-                    const char* args, int* out_code = nullptr);
+                    const char* args, int* out_code = nullptr, uint32_t mutexTimeoutMs = 0);
     // Why the last sendSOAP() failed. It returns an empty String for every
     // failure - a refusal by the speaker and a timeout we gave up on look
     // identical to the caller - and AddURIToQueue has to tell them apart: a 500
@@ -238,6 +246,37 @@ private:
     static void networkTaskFunction(void* parameter);
     static void pollingTaskFunction(void* parameter);
     void processCommand(CommandRequest_t* cmd);
+    // ---- Volume pipeline (include/sonos_volume_logic.h) -------------------------
+    // volTargets[0..MAX_SONOS_DEVICES-1] hold the per-room target of each speaker;
+    // volTargets[MAX_SONOS_DEVICES] is the selected speaker's GROUP target.
+    // volMutex guards the Target structs only, is taken for a few ms and never
+    // across a SOAP. volumePump() sends due values, reads them back and retries;
+    // it runs on the network task and on the polling task (the poller wins
+    // network_mutex ties, so volume must not wait for the network task to be
+    // scheduled). volPumpLock keeps the two from running it at once.
+    static constexpr int VOL_GROUP_TARGET = MAX_SONOS_DEVICES;
+    static constexpr uint32_t VOL_POLL_MS = 2000;       // time-based volume read of the selected speaker
+    static constexpr uint32_t VOL_READBACK_MS = 400;    // read-back after the last send
+    static constexpr uint32_t VOL_MUTEX_WAIT_MS = 1500; // network_mutex wait for volume SOAPs
+    sonos_vol::Target volTargets[MAX_SONOS_DEVICES + 1];
+    uint32_t volReadAtMs[MAX_SONOS_DEVICES + 1] = {0};  // when to read target back
+    bool     volReadArmed[MAX_SONOS_DEVICES + 1] = {false};
+    SemaphoreHandle_t volMutex = nullptr;
+    SemaphoreHandle_t volPumpLock = nullptr;
+    volatile bool volumeUrgent = false;
+    volatile bool volRefreshRequested = false;
+    uint32_t volRefreshAtMs = 0;                         // earliest time for the next refresh pass
+    uint32_t volLastReadMs = 0;                          // last time-based poll of the selected speaker
+    void (*volFailCb)(int) = nullptr;
+    void volumePump();
+    bool volSendTarget(int t, int value);                // one SetVolume / SetGroupVolume SOAP
+    bool volReadTarget(int t, int* out, uint32_t waitMs);  // one GetVolume / GetGroupVolume SOAP (0 = default wait)
+    bool volFeedReading(int t, int v, bool fromEvent, int* shown);  // onReading under volMutex; true = current
+    void volApplyReading(int t, int v);                  // write an accepted reading to the device fields
+    void volRefreshAll();                                // body of requestVolumeRefresh()
+    int  volSelectedTarget();                            // target index the selected speaker's slider uses
+    bool volTargetLocked() { return volMutex && xSemaphoreTake(volMutex, pdMS_TO_TICKS(20)) == pdTRUE; }
+    void volTargetUnlock() { xSemaphoreGive(volMutex); }
     
 public:
     // The HTTP status of the last SOAP request: 200, 500, or a negative
@@ -323,17 +362,44 @@ public:
     String extractXMLRange(const String& xml, const char* tag, int rangeStart, int rangeEnd);
     String decodeHTML(String text);
 
-    // Volume control (non-blocking, queued)
-    void setVolume(int volume);
-
-    // Volume for a speaker that is NOT the current one — the per-row sliders on
-    // Speakers, Groups and the Rooms overlay.
+    // Volume control. None of these block and none use commandQueue: the value
+    // is shown at once (optimistic), a newer call before the send replaces the
+    // pending one, and volumePump() sends, confirms by read-back (tolerance 2)
+    // and retries once. Safe from the UI task; no SOAP happens on the caller.
     //
-    // Queued like every other command, so the SOAP call happens on the Sonos
-    // task and never on the LVGL thread. Group semantics match setVolume():
-    // a member of a multi-speaker group is moved through its coordinator's
-    // GroupRenderingControl, not its own RenderingControl.
+    // The selected speaker's volume. In a multi-speaker group this is the GROUP
+    // volume (GroupRenderingControl on the coordinator); otherwise its own.
+    void setVolume(int volume);
+    // Volume of ONE room: the per-row sliders on Speakers, Groups and the Rooms
+    // overlay, and the per-speaker ring. Always RenderingControl on that speaker,
+    // also for a member of a group (it does not move the group).
     void setDeviceVolume(int deviceIndex, int volume);
+    // Speakers in the selected speaker's group, coordinator first, written into
+    // outIdx (indexes for getDevice()). A standalone speaker returns just itself.
+    // Returns the count, at most maxN. Takes deviceMutex briefly.
+    int groupMembers(int outIdx[], int maxN);
+    // The selected speaker's group volume as shown (equals getVolume()).
+    int groupVolume();
+    // Same as setVolume() for a multi-speaker group; a single speaker falls back
+    // to its own volume.
+    void setGroupVolume(int volume);
+    // One room's own volume. Falls back to the shown volume when not read yet and
+    // the speaker is not grouped; -1 when unknown and grouped.
+    int deviceVolume(int deviceIndex);
+    // Where a volume change stands: VOL_PENDING until the speaker reads back the
+    // value, VOL_CONFIRMED once it did, VOL_FAILED after the retry ran out.
+    enum VolumeState_e { VOL_IDLE = 0, VOL_PENDING, VOL_CONFIRMED, VOL_FAILED };
+    // deviceIndex -1 means the group target of the selected speaker.
+    VolumeState_e volumeState(int deviceIndex);
+    // millis() when that target was last confirmed; 0 if never.
+    uint32_t volumeConfirmedMs(int deviceIndex = -1);
+    // Called once when a change turned FAILED. target is -1 for the group target,
+    // else the device index. Runs on a Sonos task: the callback must only set a
+    // flag, never call LVGL.
+    void setVolumeFailedCallback(void (*cb)(int target));
+    // Read the group volume and every member's own volume at the next pump pass
+    // (selection change, group change, a volume screen opening).
+    void requestVolumeRefresh();
 
     // Empties the current queue (AVTransport::RemoveAllTracksFromQueue).
     void clearQueue();

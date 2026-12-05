@@ -124,6 +124,8 @@ void SonosController::begin() {
     }
 
     deviceMutex = xSemaphoreCreateMutex();
+    volMutex = xSemaphoreCreateMutex();
+    volPumpLock = xSemaphoreCreateMutex();
     if (!s_play_lock) s_play_lock = xSemaphoreCreateMutex();
     if (!s_task_lock) s_task_lock = xSemaphoreCreateMutex();
     commandQueue = xQueueCreate(SONOS_CMD_QUEUE_SIZE, sizeof(CommandRequest_t));
@@ -193,6 +195,15 @@ void SonosController::selectDevice(int index) {
         currentDeviceIndex = index;
         devices[index].connected = true;
         sleepPollNow = true;   // the sleep timer reading was for the old room (issue #173)
+        // The group target belonged to the old selection. Drop it and read the new
+        // room's volumes at the next pump pass.
+        if (volTargetLocked()) {
+            volTargets[VOL_GROUP_TARGET] = sonos_vol::Target();
+            volReadArmed[VOL_GROUP_TARGET] = false;
+            volTargetUnlock();
+        }
+        volRefreshAtMs = 0;
+        volRefreshRequested = true;
         Serial.printf("[SONOS] Selected: %s\n", devices[index].ip.toString().c_str());
 
         // Cache the selected device for fast boot next time
@@ -213,7 +224,7 @@ String SonosController::sendSOAP(const char* service, const char* action, const 
 // at the wrong speaker. dev->ip and the dev->errorCount/connected bookkeeping below all
 // correctly apply to whichever device is targeted.
 String SonosController::sendSOAP(SonosDevice* dev, const char* service, const char* action,
-                                 const char* args, int* out_code) {
+                                 const char* args, int* out_code, uint32_t mutexTimeoutMs) {
     if (!dev) return "";
 
     // Validate args size to prevent buffer overflow. The envelope wrapper below is
@@ -248,7 +259,7 @@ String SonosController::sendSOAP(SonosDevice* dev, const char* service, const ch
     }
 
     // Acquire network_mutex to serialize WiFi access
-    if (!xSemaphoreTake(network_mutex, pdMS_TO_TICKS(NETWORK_MUTEX_TIMEOUT_MS))) {
+    if (!xSemaphoreTake(network_mutex, pdMS_TO_TICKS(mutexTimeoutMs ? mutexTimeoutMs : NETWORK_MUTEX_TIMEOUT_MS))) {
         // Say which of the two this is. A clock photo holding the radio is
         // expected and self-corrects on the next cycle; anything else is not.
         //
@@ -619,18 +630,115 @@ void SonosController::seek(int seconds) {
     xQueueSend(commandQueue, &cmd, 0);
 }
 
+// ----------------------------------------------------------------------------
+// Volume. The caller never waits on the radio: the value is shown at once, handed
+// to a per-target pending slot (a newer value replaces the older one, nothing is
+// queued) and volumePump() sends it. See include/sonos_volume_logic.h.
+// ----------------------------------------------------------------------------
+int SonosController::volSelectedTarget() {
+    SonosDevice* d = getCurrentDevice();
+    if (!d) return -1;
+    return isInMultiSpeakerGroup(d) ? VOL_GROUP_TARGET : currentDeviceIndex;
+}
 void SonosController::setVolume(int vol) {
     vol = constrain(vol, 0, 100);
-    CommandRequest_t cmd = { CMD_SET_VOLUME, vol };
-    xQueueSend(commandQueue, &cmd, 0);
+    SonosDevice* d = getCurrentDevice();
+    if (!d) return;
+    const int t = volSelectedTarget();
+    if (t < 0) return;
+    // groupCoordinatorFor() takes deviceMutex itself, so resolve it before the lock below.
+    SonosDevice* coord = (t == VOL_GROUP_TARGET) ? groupCoordinatorFor(d) : nullptr;
+    if (!volTargetLocked()) return;
+    sonos_vol::userSet(volTargets[t], vol, millis());
+    volTargetUnlock();
+    if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(50))) {
+        d->volume = vol;
+        if (coord) coord->groupVolumeCache = vol;
+        else d->roomVolume = vol;
+        xSemaphoreGive(deviceMutex);
+    }
+    volumeUrgent = true;
+    notifyUI(UPDATE_VOLUME);
 }
-
 void SonosController::setDeviceVolume(int deviceIndex, int vol) {
     vol = constrain(vol, 0, 100);
-    CommandRequest_t cmd = { CMD_SET_DEVICE_VOLUME, vol, deviceIndex };
-    xQueueSend(commandQueue, &cmd, 0);
+    SonosDevice* dev = getDevice(deviceIndex);
+    if (!dev) return;
+    // Strictly this room (RenderingControl), also for a member of a group.
+    const bool shownIsGroup = (deviceIndex == currentDeviceIndex) && isInMultiSpeakerGroup(dev);
+    if (!volTargetLocked()) return;
+    sonos_vol::userSet(volTargets[deviceIndex], vol, millis());
+    volTargetUnlock();
+    if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(50))) {
+        dev->roomVolume = vol;
+        if (!shownIsGroup) dev->volume = vol;
+        xSemaphoreGive(deviceMutex);
+    }
+    volumeUrgent = true;
+    notifyUI(UPDATE_VOLUME);
 }
-
+void SonosController::setGroupVolume(int vol) {
+    setVolume(vol);   // setVolume() already picks the group target for a multi-speaker group
+}
+int SonosController::groupVolume() {
+    return getVolume();
+}
+int SonosController::groupMembers(int outIdx[], int maxN) {
+    if (!outIdx || maxN <= 0 || !devices) return 0;
+    SonosDevice* cur = getCurrentDevice();
+    if (!cur) return 0;
+    if (!isInMultiSpeakerGroup(cur)) {
+        outIdx[0] = currentDeviceIndex;
+        return 1;
+    }
+    SonosDevice* coord = groupCoordinatorFor(cur);   // takes deviceMutex itself
+    const int coordIdx = (int)(coord - devices);
+    int n = 0;
+    if (coordIdx >= 0 && coordIdx < deviceCount) outIdx[n++] = coordIdx;
+    if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(50))) {
+        for (int i = 0; i < deviceCount && n < maxN && n < MAX_SONOS_DEVICES; i++) {
+            if (i == coordIdx) continue;
+            if (uuidEquals(devices[i].groupCoordinatorUUID, coord->rinconID)) outIdx[n++] = i;
+        }
+        xSemaphoreGive(deviceMutex);
+    }
+    if (n == 0) { outIdx[0] = currentDeviceIndex; n = 1; }
+    return n;
+}
+int SonosController::deviceVolume(int deviceIndex) {
+    SonosDevice* d = getDevice(deviceIndex);
+    if (!d) return 0;
+    if (d->roomVolume >= 0) return d->roomVolume;
+    if (!isInMultiSpeakerGroup(d)) return d->volume;
+    return -1;
+}
+SonosController::VolumeState_e SonosController::volumeState(int deviceIndex) {
+    const int t = (deviceIndex < 0) ? VOL_GROUP_TARGET : deviceIndex;
+    if (t > VOL_GROUP_TARGET) return VOL_IDLE;
+    VolumeState_e r = VOL_IDLE;
+    if (volTargetLocked()) {
+        r = (VolumeState_e)volTargets[t].state;   // same order as sonos_vol::State
+        volTargetUnlock();
+    }
+    return r;
+}
+uint32_t SonosController::volumeConfirmedMs(int deviceIndex) {
+    const int t = (deviceIndex < 0) ? VOL_GROUP_TARGET : deviceIndex;
+    if (t > VOL_GROUP_TARGET) return 0;
+    uint32_t r = 0;
+    if (volTargetLocked()) {
+        r = volTargets[t].confirmedMs;
+        volTargetUnlock();
+    }
+    return r;
+}
+void SonosController::setVolumeFailedCallback(void (*cb)(int target)) {
+    volFailCb = cb;
+}
+void SonosController::requestVolumeRefresh() {
+    volRefreshAtMs = 0;
+    volRefreshRequested = true;
+}
 void SonosController::clearQueue() {
     CommandRequest_t cmd = { CMD_CLEAR_QUEUE, 0, 0 };
     xQueueSend(commandQueue, &cmd, 0);
@@ -660,16 +768,27 @@ int SonosController::sleepTimerRemaining() {
     return left > gone ? (int)(left - gone) : 0;
 }
 
+// Step from the value the user last asked for while it is still pending, not from
+// the displayed one, so rapid presses accumulate instead of repeating a target.
+static int volStepBase(SonosDevice* d, const sonos_vol::Target& t) {
+    return t.state == sonos_vol::PENDING ? t.wanted : d->volume;
+}
 void SonosController::volumeUp(int step) {
     SonosDevice* d = getCurrentDevice();
-    if (d) setVolume(d->volume + step);
+    const int t = volSelectedTarget();
+    if (!d || t < 0) return;
+    int base = d->volume;
+    if (volTargetLocked()) { base = volStepBase(d, volTargets[t]); volTargetUnlock(); }
+    setVolume(base + step);
 }
-
 void SonosController::volumeDown(int step) {
     SonosDevice* d = getCurrentDevice();
-    if (d) setVolume(d->volume - step);
+    const int t = volSelectedTarget();
+    if (!d || t < 0) return;
+    int base = d->volume;
+    if (volTargetLocked()) { base = volStepBase(d, volTargets[t]); volTargetUnlock(); }
+    setVolume(base - step);
 }
-
 void SonosController::setMute(bool mute) {
     CommandRequest_t cmd = { CMD_SET_MUTE, mute ? 1 : 0 };
     xQueueSend(commandQueue, &cmd, 0);
@@ -1735,34 +1854,219 @@ bool SonosController::updatePlaybackState() {
     return false;
 }
 
+// One Get(Group)Volume for target t. Group target: GroupRenderingControl on the
+// coordinator (no Channel); otherwise RenderingControl on that room.
+bool SonosController::volReadTarget(int t, int* out, uint32_t waitMs) {
+    SonosDevice* cur = getCurrentDevice();
+    String resp;
+    int code = 0;
+    if (t == VOL_GROUP_TARGET && cur && isInMultiSpeakerGroup(cur)) {
+        SonosDevice* coord = groupCoordinatorFor(cur);
+        resp = sendSOAP(coord, "GroupRenderingControl", "GetGroupVolume",
+                        "<InstanceID>0</InstanceID>", &code, waitMs);
+    } else {
+        SonosDevice* dev = (t == VOL_GROUP_TARGET) ? cur : getDevice(t);
+        if (!dev) return false;
+        resp = sendSOAP(dev, "RenderingControl", "GetVolume",
+                        "<InstanceID>0</InstanceID><Channel>Master</Channel>", &code, waitMs);
+    }
+    if (resp.length() == 0) return false;
+    String vol = extractXML(resp, "CurrentVolume");
+    if (vol.length() == 0) return false;
+    *out = constrain((int)vol.toInt(), 0, 100);
+    return true;
+}
+// Reading -> pipeline. True when the reading is current; *shown is what to display.
+bool SonosController::volFeedReading(int t, int v, bool fromEvent, int* shown) {
+    if (!volTargetLocked()) return false;
+    sonos_vol::Target& tg = volTargets[t];
+    const sonos_vol::State before = tg.state;
+    const bool ok = sonos_vol::onReading(tg, v, millis(), fromEvent);
+    if (ok && shown) *shown = tg.shown;
+    const bool justConfirmed = (before == sonos_vol::PENDING && tg.state == sonos_vol::CONFIRMED);
+    volTargetUnlock();
+    if (justConfirmed && t == VOL_GROUP_TARGET) {
+        // SetGroupVolume rescales every member; read the rooms again shortly.
+        volRefreshAtMs = millis() + 500;
+        volRefreshRequested = true;
+    }
+    return ok;
+}
+// Write an accepted reading to the device fields the UI reads.
+void SonosController::volApplyReading(int t, int v) {
+    SonosDevice* cur = getCurrentDevice();
+    if (!cur) return;
+    if (t == VOL_GROUP_TARGET) {
+        SonosDevice* coord = groupCoordinatorFor(cur);   // takes deviceMutex itself
+        if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(50))) {
+            cur->volume = v;
+            if (coord) coord->groupVolumeCache = v;
+            xSemaphoreGive(deviceMutex);
+        }
+    } else {
+        SonosDevice* dev = getDevice(t);
+        if (!dev) return;
+        const bool shownIsGroup = (dev == cur) && isInMultiSpeakerGroup(dev);
+        if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(50))) {
+            dev->roomVolume = v;
+            if (!shownIsGroup) dev->volume = v;
+            xSemaphoreGive(deviceMutex);
+        }
+    }
+    notifyUI(UPDATE_VOLUME);
+}
+// Time-based poll of the selected speaker's volume. Read through the same target
+// the slider writes to, and written only when the pipeline says the reading is
+// current: a poll that raced a user change no longer snaps the slider back.
 bool SonosController::updateVolume() {
     SonosDevice* dev = getCurrentDevice();
     if (!dev) return false;
-
-    // Read back from the same place we wrote to. Without this the slider is set to the
-    // group volume and then, on the next poll, snapped back to the coordinator's own
-    // per-speaker level — which looks exactly like "the volume control does nothing".
-    // No refreshGroupTopology() call here: this runs on the polling task every cycle,
-    // and the cached state is refreshed by the volume/mute paths and the Groups screen.
-    String resp;
-    if (isInMultiSpeakerGroup(dev)) {
-        SonosDevice* coord = groupCoordinatorFor(dev);
-        resp = sendSOAP(coord, "GroupRenderingControl", "GetGroupVolume",
-                        "<InstanceID>0</InstanceID>");
+    volLastReadMs = millis();   // stamp first: a failed read must not retry every cycle
+    const int t = volSelectedTarget();
+    if (t < 0) return false;
+    int v = 0;
+    if (!volReadTarget(t, &v, 0)) return false;
+    int shown = v;
+    if (volFeedReading(t, v, false, &shown)) volApplyReading(t, shown);
+    return true;
+}
+// ----------------------------------------------------------------------------
+// volumePump - send due volume values, read them back, retry, report failure.
+// Called from the network task and the polling task; volPumpLock keeps them from
+// running it together. Never queues: sendDue() hands over the newest value only.
+// ----------------------------------------------------------------------------
+bool SonosController::volSendTarget(int t, int value) {
+    SonosDevice* cur = getCurrentDevice();
+    char args[160];
+    int code = 0;
+    if (t == VOL_GROUP_TARGET && cur && isInMultiSpeakerGroup(cur)) {
+        // Per-room SetVolume on a coordinator moves only that speaker (issue #140).
+        // A group takes GroupRenderingControl on the coordinator with NO <Channel>.
+        SonosDevice* coord = groupCoordinatorFor(cur);
+        snprintf(args, sizeof(args),
+                 "<InstanceID>0</InstanceID><DesiredVolume>%d</DesiredVolume>", value);
+        sendSOAP(coord, "GroupRenderingControl", "SetGroupVolume", args, &code, VOL_MUTEX_WAIT_MS);
     } else {
-        resp = sendSOAP("RenderingControl", "GetVolume",
-                        "<InstanceID>0</InstanceID><Channel>Master</Channel>");
+        SonosDevice* dev = (t == VOL_GROUP_TARGET) ? cur : getDevice(t);
+        if (!dev) return true;   // nothing to address any more
+        snprintf(args, sizeof(args),
+                 "<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>%d</DesiredVolume>",
+                 value);
+        sendSOAP(dev, "RenderingControl", "SetVolume", args, &code, VOL_MUTEX_WAIT_MS);
     }
-    if (resp.length() == 0) return false;
-
-    if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(50))) {
-        String vol = extractXML(resp, "CurrentVolume");
-        if (vol.length() > 0) dev->volume = vol.toInt();
-        xSemaphoreGive(deviceMutex);
-        notifyUI(UPDATE_VOLUME);
-        return true;
+    Serial.printf("[VOL] t=%d sent=%d http=%d\n", t, value, code);
+    return code == 200;
+}
+void SonosController::volumePump() {
+    if (!volMutex || !volPumpLock || !devices) return;
+    if (xSemaphoreTake(volPumpLock, 0) != pdTRUE) return;   // the other task is on it
+    volumeUrgent = false;
+    bool sentAny = false;
+    const int N = VOL_GROUP_TARGET + 1;
+    int dueT[MAX_SONOS_DEVICES + 1];
+    int dueV[MAX_SONOS_DEVICES + 1];
+    int nDue = 0;
+    // 1. Sends. Pick under the lock, send without it.
+    if (volTargetLocked()) {
+        const uint32_t now = millis();
+        for (int t = 0; t < N; t++) {
+            int v = 0;
+            if (sonos_vol::sendDue(volTargets[t], now, &v)) { dueT[nDue] = t; dueV[nDue] = v; nDue++; }
+        }
+        volTargetUnlock();
     }
-    return false;
+    for (int k = 0; k < nDue; k++) {
+        const bool ok = volSendTarget(dueT[k], dueV[k]);
+        if (volTargetLocked()) {
+            if (ok) {
+                volReadArmed[dueT[k]] = true;
+                volReadAtMs[dueT[k]] = millis() + VOL_READBACK_MS;
+            } else {
+                sonos_vol::notSent(volTargets[dueT[k]]);   // newest value kept, no retry burnt
+            }
+            volTargetUnlock();
+        }
+        sentAny = true;
+    }
+    // 2. Read-backs of targets that were sent and are not dirty again.
+    int rbT[MAX_SONOS_DEVICES + 1];
+    int nRb = 0;
+    if (volTargetLocked()) {
+        const uint32_t now = millis();
+        for (int t = 0; t < N; t++) {
+            if (volReadArmed[t] && !volTargets[t].dirty && (int32_t)(now - volReadAtMs[t]) >= 0) {
+                volReadArmed[t] = false;
+                rbT[nRb++] = t;
+            }
+        }
+        volTargetUnlock();
+    }
+    for (int k = 0; k < nRb; k++) {
+        if (volumeUrgent) {   // the user moved again: send first, read later
+            if (volTargetLocked()) { volReadArmed[rbT[k]] = true; volReadAtMs[rbT[k]] = millis(); volTargetUnlock(); }
+            continue;
+        }
+        int v = 0;
+        const bool got = volReadTarget(rbT[k], &v, VOL_MUTEX_WAIT_MS);
+        if (got) {
+            int shown = v;
+            if (volFeedReading(rbT[k], v, false, &shown)) volApplyReading(rbT[k], shown);
+        }
+        // Still waiting for the speaker to agree: look again shortly. tick() ends it.
+        if (volTargetLocked()) {
+            if (volTargets[rbT[k]].state == sonos_vol::PENDING && !volTargets[rbT[k]].dirty) {
+                volReadArmed[rbT[k]] = true;
+                volReadAtMs[rbT[k]] = millis() + 2 * VOL_READBACK_MS;
+            }
+            volTargetUnlock();
+        }
+    }
+    // 3. Retry / fail bookkeeping.
+    int failed[MAX_SONOS_DEVICES + 1];
+    int nFailed = 0;
+    if (volTargetLocked()) {
+        const uint32_t now = millis();
+        for (int t = 0; t < N; t++) {
+            if (sonos_vol::tick(volTargets[t], now)) { failed[nFailed++] = t; volReadArmed[t] = false; }
+        }
+        volTargetUnlock();
+    }
+    for (int k = 0; k < nFailed; k++) {
+        Serial.printf("[VOL] t=%d FAILED\n", failed[k]);
+        if (volFailCb) volFailCb(failed[k] == VOL_GROUP_TARGET ? -1 : failed[k]);
+    }
+    if (nFailed) notifyUI(UPDATE_VOLUME);
+    // 4. Topology stays fresh for the next send (throttled by its own TTL).
+    if (sentAny && !volumeUrgent) refreshGroupTopology();
+    // 5. Group / room refresh once nothing of the user's is waiting.
+    if (volRefreshRequested && (int32_t)(millis() - volRefreshAtMs) >= 0 && !volumeUrgent) {
+        volRefreshRequested = false;
+        volRefreshAll();
+    }
+    xSemaphoreGive(volPumpLock);
+}
+// GetGroupVolume once plus GetVolume per member, bounded by the group size. The
+// SOAP cooldown between calls is sendSOAP's own. Aborts when the user moves a
+// slider, and re-arms itself when a read did not get through.
+void SonosController::volRefreshAll() {
+    SonosDevice* cur = getCurrentDevice();
+    if (!cur) return;
+    bool incomplete = false;
+    auto readOne = [&](int t) {
+        if (volumeUrgent) { incomplete = true; return; }
+        int v = 0;
+        if (!volReadTarget(t, &v, VOL_MUTEX_WAIT_MS)) { incomplete = true; return; }
+        int shown = v;
+        if (volFeedReading(t, v, false, &shown)) volApplyReading(t, shown);
+    };
+    int members[MAX_SONOS_DEVICES];
+    const int n = groupMembers(members, MAX_SONOS_DEVICES);
+    if (isInMultiSpeakerGroup(cur)) readOne(VOL_GROUP_TARGET);
+    for (int i = 0; i < n; i++) readOne(members[i]);
+    if (incomplete) {
+        volRefreshAtMs = millis() + 1000;
+        volRefreshRequested = true;
+    }
 }
 
 bool SonosController::updateTransportSettings() {
@@ -2005,58 +2309,13 @@ void SonosController::processCommand(CommandRequest_t* cmd) {
             break;
 
         case CMD_SET_VOLUME:
-            // RenderingControl::SetVolume is PER-SPEAKER. Sent to a group's coordinator
-            // it moves only that speaker, which is issue #140 ("volume only affects the
-            // main speaker of the group"). Groups are controlled through a different
-            // service, addressed to the coordinator, and with NO <Channel> argument —
-            // including one returns a UPnP error.
-            refreshGroupTopology();                       // throttled; usually a no-op
-            if (isInMultiSpeakerGroup(dev)) {
-                SonosDevice* coord = groupCoordinatorFor(dev);
-                snprintf(args, sizeof(args),
-                    "<InstanceID>0</InstanceID><DesiredVolume>%d</DesiredVolume>",
-                    (int)cmd->value);
-                sendSOAP(coord, "GroupRenderingControl", "SetGroupVolume", args);
-            } else {
-                snprintf(args, sizeof(args),
-                    "<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>%d</DesiredVolume>",
-                    (int)cmd->value);
-                sendSOAP("RenderingControl", "SetVolume", args);
-            }
-            if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(50))) {
-                dev->volume = cmd->value;
-                xSemaphoreGive(deviceMutex);
-            }
+            // Volume no longer travels through commandQueue (see setVolume()).
+            // Kept so a stray command still does the right thing.
+            setVolume((int)cmd->value);
             break;
-
-        case CMD_SET_DEVICE_VOLUME: {
-            // Same group split as CMD_SET_VOLUME above (issue #140): a speaker in
-            // a multi-speaker group is moved via the coordinator's
-            // GroupRenderingControl with NO <Channel>, otherwise via its own
-            // RenderingControl. The only difference here is the target — an
-            // arbitrary device rather than the selected one.
-            SonosDevice* target = getDevice(cmd->value2);
-            if (!target) break;
-            refreshGroupTopology();
-            if (isInMultiSpeakerGroup(target)) {
-                SonosDevice* coord = groupCoordinatorFor(target);
-                snprintf(args, sizeof(args),
-                    "<InstanceID>0</InstanceID><DesiredVolume>%d</DesiredVolume>",
-                    (int)cmd->value);
-                sendSOAP(coord, "GroupRenderingControl", "SetGroupVolume", args);
-            } else {
-                snprintf(args, sizeof(args),
-                    "<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>%d</DesiredVolume>",
-                    (int)cmd->value);
-                sendSOAP(target, "RenderingControl", "SetVolume", args);
-            }
-            if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(50))) {
-                target->volume = cmd->value;
-                xSemaphoreGive(deviceMutex);
-            }
+        case CMD_SET_DEVICE_VOLUME:
+            setDeviceVolume((int)cmd->value2, (int)cmd->value);
             break;
-        }
-
         case CMD_CLEAR_QUEUE:
             sendSOAP(transportTarget(), "AVTransport", "RemoveAllTracksFromQueue", "<InstanceID>0</InstanceID>");
             if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(50))) {
@@ -2198,6 +2457,7 @@ void SonosController::networkTaskFunction(void* param) {
             return;
         }
 
+        ctrl->volumePump();   // volume is not behind the FIFO and its slow commands
         if (xQueueReceive(ctrl->commandQueue, &cmd, pdMS_TO_TICKS(20))) {
             ctrl->processCommand(&cmd);
         }
@@ -2229,6 +2489,9 @@ void SonosController::pollingTaskFunction(void* param) {
             return;
         }
 
+        // Priority 3 wins network_mutex ties against the network task, so volume
+        // work is also pumped from here instead of waiting to be scheduled there.
+        ctrl->volumePump();
         SonosDevice* dev = ctrl->getCurrentDevice();
 
         // Auto-reconnect when disconnected
@@ -2384,6 +2647,7 @@ void SonosController::pollingTaskFunction(void* param) {
 
             // Track info every cycle for instant updates when changing sources
             ctrl->updateTrackInfo();
+            ctrl->volumePump();   // between the two mandatory SOAPs
 
             // ── Post-SOAP-1 guard ─────────────────────────────────────────────────
             // updateTrackInfo() calls onSonosUpdate() which may set pending_art_url
@@ -2517,7 +2781,7 @@ void SonosController::pollingTaskFunction(void* param) {
             }
 
             // Volume polling
-            if (tick % POLL_VOLUME_MODULO == 0) {
+            if (sonos_vol::elapsed(millis(), ctrl->volLastReadMs, VOL_POLL_MS)) {
                 ctrl->updateVolume();
             }
 
