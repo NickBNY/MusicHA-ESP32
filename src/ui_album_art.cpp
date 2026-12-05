@@ -14,6 +14,7 @@
 #include "ui_network_guard.h"
 #include "net_supervisor_logic.h"
 #include "clock_screen.h"   // clock_state - see requestAlbumArt()
+#include "plex_logic.h"     // plex::redactToken for the URL log lines
 #include <lwip/sockets.h>   // lwip_setsockopt / SO_RCVBUF
 #include <lwip/netdb.h>     // getaddrinfo / freeaddrinfo (for artPreConnectHTTP)
 #include <PNGdec.h>
@@ -957,7 +958,8 @@ static String prepareAlbumArtURL(const String& rawUrl) {
 
         fetchUrl = fetchUrl.substring(markStart, markEnd);
         is_sonos_radio_art = true;
-        Serial.printf("[ART] Extracted: %s\n", fetchUrl.c_str());
+        { char red[160]; plex::redactToken(fetchUrl.c_str(), red, sizeof(red));   // a Plex token must not reach the log
+          Serial.printf("[ART] Extracted: %s\n", red); }
     }
 
     // Plex Media Server photo transcoder: bump small thumbnail requests to 600px.
@@ -1182,7 +1184,8 @@ void albumArtTask(void* param) {
             //   - flag=false during sdioPreWait → polling runs → SDIO stays warm → no clock-gate
             //     → storm gate drains pkt_rxbuff → server burst fits → no :928 crash
             art_download_in_progress = false;
-            Serial.printf("[ART] URL: %s\n", url);
+            { char red[160]; plex::redactToken(url, red, sizeof(red));   // a Plex token must not reach the log
+              Serial.printf("[ART] URL: %s\n", red); }
 
             // Album key for this request. Read here on purpose: the art task
             // holds NO lock at this point (art_mutex was taken and released

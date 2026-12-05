@@ -8,6 +8,7 @@
 #include "favorites.h"
 #include "sonos_sync.h"
 #include "recents.h"
+#include "plex_client.h"
 #include "net_supervisor_logic.h"
 
 #define FAV_TITLE_MAX   48
@@ -351,6 +352,7 @@ static void playLastTask(void*) {
         Serial.printf("[SRC] No source - playing the last one: %s\n", ttl.c_str());
         if (kind == "C")      sonos.playContainer(uri.c_str(), meta.c_str());
         else if (kind == "P") sonos.playPlaylist(uri.c_str(), ttl.c_str());
+        else if (kind == "X") plexPlayRef(uri.c_str(), true, ttl.c_str(), meta.c_str());   // plex:<kind>:<id>
         else                  sonos.playURI(uri.c_str(), meta.c_str());
     }
     s_play_since = 0;

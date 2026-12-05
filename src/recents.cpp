@@ -5,6 +5,7 @@
 #include "config.h"
 #include "favorites.h"
 #include "recents.h"
+#include "plex_client.h"
 static recents::Ring       s_ring;
 static recents::Observer   s_observer;
 static SemaphoreHandle_t   s_lock = nullptr;
@@ -36,6 +37,14 @@ void recentsNotePlayed(char playKind, const String& uri, const String& meta, con
     // Metadata arrives escaped (r:resMD) or plain (an <item> or decoded resMD).
     const String m = meta.indexOf("&lt;") >= 0 ? decodeHTMLEntities(meta) : meta;
     char type = 'F';
+    if (playKind == 'X') {
+        // A Plex reference (plex:<kind>:<id>, no host or token). The meta argument carries only the
+        // artist text for the sub line; the stored entry has no metadata, so replay goes through plexPlayRef.
+        const char* sub = meta.length() ? meta.c_str() : "Plex";
+        recents::Entry xe;
+        if (recents::makeEntry(xe, uri.startsWith("plex:album:") ? 'A' : 'F', 'X', title.c_str(), sub, uri.c_str(), "")) pushEntry(xe);
+        return;
+    }
     if (isStationUri(uri) || m.indexOf("audioBroadcast") >= 0) type = 'S';
     else if (m.indexOf("musicAlbum") >= 0) type = 'A';
     String sub = sonos.decodeHTML(sonos.extractXML(m, "r:description"));
@@ -48,6 +57,8 @@ void recentsNotePlayed(char playKind, const String& uri, const String& meta, con
 void recentsObserve(bool playing, bool isRadio, bool isLineInOrTv, const String& track,
                     const String& artist, const String& album, const String& station,
                     const String& uri) {
+    // A Plex track URL holds the token and would replace the good 'X' entry; see recents_logic.h merge.
+    if (plex::isPlexMediaUri(uri.c_str())) return;
     uint32_t key = 0;
     if (isRadio) {
         if (station.length() > 0) key = recents::keyTitle(station.c_str());
@@ -126,8 +137,9 @@ static void recPlayTask(void*) {
     bool ok = false;
     // Without metadata a container or station often fails silently, so a favourite of
     // the same name (which carries its own) is tried first.
-    if (!s_play.hasMeta()) ok = favoritesPlayTitleMatch(s_play.title, s_play.type);
-    if (!ok) {
+    if (s_play.play == 'X') ok = plexPlayRef(s_play.uri, true, s_play.title, s_play.sub);   // remembers itself
+    else if (!s_play.hasMeta()) ok = favoritesPlayTitleMatch(s_play.title, s_play.type);
+    if (!ok && s_play.play != 'X') {
         const String uri(s_play.uri), meta(s_play.meta), title(s_play.title);
         if (s_play.play == 'C')      ok = sonos.playContainer(uri.c_str(), meta.c_str());
         else if (s_play.play == 'P') ok = sonos.playPlaylist(uri.c_str(), title.c_str());

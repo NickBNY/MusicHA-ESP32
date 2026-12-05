@@ -310,6 +310,11 @@ public:
     bool playURI(const char* uri, const char* metadata = "");  // Play URI with optional metadata
     bool playPlaylist(const char* playlistID, const char* title = "Playlist");  // Play a Sonos playlist by ID (e.g., "SQ:25")
     bool playContainer(const char* containerURI, const char* metadata = "");  // Play a container URI with DIDL metadata
+    // Queue tracks one by one from a generator (Plex). fn(index, uri, didl, ctx) fills the raw
+    // (unescaped) track URI and DIDL for track `index` (0-based) and returns false to stop.
+    // replace=true clears the queue and plays track 1; false appends only.
+    typedef bool (*QueueEntryFn)(int index, String& uri, String& didl, void* ctx);
+    bool playEnqueued(int count, QueueEntryFn fn, void* ctx, bool replace);
     String listMusicServices();  // List available music services
     String getCurrentTrackInfo();  // Get current track URI and metadata for analysis
 

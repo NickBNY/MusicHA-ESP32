@@ -3088,3 +3088,121 @@ bool SonosController::isDeviceInGroup(int deviceIndex, int coordinatorIndex) {
 
     return uuidEquals(device->groupCoordinatorUUID, coordinator->rinconID);
 }
+
+// Queue tracks one at a time from a generator (Plex). The queue shape is playContainer()'s:
+// pre-switch, clear, enqueue, point the transport at the queue, seek, play. Differences:
+//  - Track 1 is enqueued and played first, so music starts after one SOAP, then 2..N append.
+//  - A read timeout is never resent (issue #169). For track 1 the queue itself says whether it
+//    landed; for later tracks queueTrackCount() is compared with the expected length, and a
+//    single resend happens only when it is exactly one short.
+//  - The generator runs here and may allocate, but must not touch the speaker. Callers fetch
+//    everything from the media server BEFORE calling, so a server failure leaves the queue alone.
+// Returns true when the first track is queued (and, with replace, playing). A later failure
+// leaves a shorter queue and still returns true; callers compare queueTrackCount() to report it.
+bool SonosController::playEnqueued(int count, QueueEntryFn fn, void* ctx, bool replace) {
+    if (count <= 0 || !fn) return false;
+    PlayLockGuard play_lock("PLEX");
+    if (!play_lock.ok) return false;
+    SonosDevice* dev = getCurrentDevice();
+    if (!dev || !dev->connected) {
+        Serial.println("[PLEX] Device not available");
+        return false;
+    }
+    String rincon, uriNow;
+    if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(50))) {
+        uriNow = dev->currentURI;
+        rincon = dev->rinconID;
+        xSemaphoreGive(deviceMutex);
+    }
+    if (rincon.length() == 0) {
+        Serial.println("[PLEX] Device ID unavailable - not loading");
+        return false;
+    }
+    const String queueArgs = String("<InstanceID>0</InstanceID><CurrentURI>x-rincon-queue:")
+                           + rincon + "#0</CurrentURI><CurrentURIMetaData></CurrentURIMetaData>";
+    int expected = 0;     // tracks the speaker should hold after the ones sent so far; -1 = unknown
+    if (replace) {
+        if (uriNow.indexOf("rincon-queue") < 0) {
+            static const int preDelays[] = {200, 350, 500};
+            for (int a = 0; a < 3; a++) {
+                String r = sendSOAP(transportTarget(), "AVTransport", "SetAVTransportURI", queueArgs.c_str());
+                if (r.length() > 0 && r.indexOf("Fault") < 0) break;
+                vTaskDelay(pdMS_TO_TICKS(preDelays[a]));
+            }
+            vTaskDelay(pdMS_TO_TICKS(300));
+        }
+        sendSOAP(transportTarget(), "AVTransport", "RemoveAllTracksFromQueue", "<InstanceID>0</InstanceID>");
+        vTaskDelay(pdMS_TO_TICKS(500));
+    } else {
+        expected = queueTrackCount();   // -1 when the speaker did not answer
+    }
+    int landed = 0;
+    for (int i = 0; i < count; i++) {
+        String uri, didl;
+        if (!fn(i, uri, didl, ctx)) break;
+        encodeXML(uri);
+        encodeXML(didl);
+        const String args = String("<InstanceID>0</InstanceID>")
+                          + "<EnqueuedURI>" + uri + "</EnqueuedURI>"
+                          + "<EnqueuedURIMetaData>" + didl + "</EnqueuedURIMetaData>"
+                          + "<DesiredFirstTrackNumberEnqueued>" + ((replace && i == 0) ? "1" : "0")
+                          + "</DesiredFirstTrackNumberEnqueued><EnqueueAsNext>0</EnqueueAsNext>";
+        if (args.length() > SOAP_MAX_ARGS) {
+            Serial.printf("[PLEX] Track %d too large for one SOAP - skipped\n", i + 1);
+            if (i == 0) return false;
+            continue;
+        }
+        const int want = expected >= 0 ? expected + 1 : -1;
+        bool ok = false, resent = false;
+        for (int attempt = 0; attempt < 3 && !ok; attempt++) {
+            int soap_code = 0;
+            const String resp = sendSOAP(transportTarget(), "AVTransport", "AddURIToQueue",
+                                         args.c_str(), &soap_code);
+            if (resp.length() > 0 && resp.indexOf("Fault") < 0) { ok = true; break; }
+            if (enqueueShouldRetry(soap_code, resp)) {
+                Serial.printf("[PLEX] Track %d attempt %d refused (%d)\n", i + 1, attempt + 1, soap_code);
+                vTaskDelay(pdMS_TO_TICKS(400));
+                continue;
+            }
+            // No answer: it may have landed. Ask the queue instead of sending again.
+            Serial.printf("[PLEX] Track %d did not answer (%d) - checking the queue\n", i + 1, soap_code);
+            if (replace && i == 0) { ok = waitForQueueToFill(SONOS_ENQUEUE_SETTLE_MS) > 0; break; }
+            if (want < 0) break;
+            const int n = queueTrackCount();
+            if (n >= want) { ok = true; break; }
+            if (n == want - 1 && !resent) { resent = true; continue; }   // did not land: one resend
+            break;
+        }
+        if (!ok) {
+            Serial.printf("[PLEX] Track %d not queued - stopping at %d\n", i + 1, landed);
+            if (landed == 0) return false;
+            break;
+        }
+        landed++;
+        if (expected >= 0) expected++;
+        if (replace && i == 0) {
+            // Point the transport at the queue and start, then append the rest while it plays.
+            vTaskDelay(pdMS_TO_TICKS(200));
+            String setResp;
+            for (int attempt = 0; attempt < 3; attempt++) {
+                setResp = sendSOAP(transportTarget(), "AVTransport", "SetAVTransportURI", queueArgs.c_str());
+                if (setResp.length() > 0 && setResp.indexOf("Fault") < 0) break;
+                vTaskDelay(pdMS_TO_TICKS(400));
+            }
+            if (setResp.length() == 0 || setResp.indexOf("Fault") >= 0) {
+                Serial.println("[PLEX] Failed to point transport at the queue");
+                return false;
+            }
+            vTaskDelay(pdMS_TO_TICKS(100));
+            sendSOAP(transportTarget(), "AVTransport", "Seek",
+                     "<InstanceID>0</InstanceID><Unit>TRACK_NR</Unit><Target>1</Target>");
+            vTaskDelay(pdMS_TO_TICKS(100));
+            sendSOAP(transportTarget(), "AVTransport", "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>");
+        }
+    }
+    vTaskDelay(pdMS_TO_TICKS(300));
+    updateTrackInfo();
+    updateQueue();
+    Serial.printf("[PLEX] Queued %d of %d tracks\n", landed, count);
+    return landed > 0;
+}

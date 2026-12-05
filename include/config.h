@@ -560,6 +560,21 @@
 #define NVS_KEY_BLUR_BG         "blur_bg"        // Blurred album-art backdrop (#49)
 #define NVS_KEY_OTA_PENDING     "ota_pending"    // Auto-reboot OTA flag
 #define NVS_KEY_OTA_URL         "ota_url"        // Saved firmware URL for auto-reboot OTA
+// Plex music source (plex_client.h). NVS is not encrypted on this firmware: the token is stored
+// like the Wi-Fi password and is never logged or shown. All keys are <=15 chars.
+#define NVS_KEY_PLEX_ON         "plex_on"        // Plex source enabled, default off
+#define NVS_KEY_PLEX_HOST       "plex_host"      // server as typed: host or host:port (<=63 chars)
+#define NVS_KEY_PLEX_TOKEN      "plex_token"     // optional X-Plex-Token (<=63 chars)
+// Plex limits (plex_client.cpp). One HTTP conversation at a time, plain HTTP, no TLS.
+#define PLEX_PAGE_LIST          30               // rows per list page
+#define PLEX_PAGE_TRACKS        50               // rows per track page
+#define PLEX_MAX_QUEUE_TRACKS   60               // tracks queued on the speaker per play
+#define PLEX_BODY_MAX           (96 * 1024)      // response body cap, PSRAM, allocated per request
+#define PLEX_CONNECT_TIMEOUT_MS 3000
+#define PLEX_READ_STALL_MS      5000             // no bytes for this long ends the read
+#define PLEX_READ_BUDGET_MS     15000            // wall-clock cap for one body
+#define PLEX_BUSY_WAIT_MS       6000             // wait for art/OTA/Wi-Fi ops before reporting busy
+#define PLEX_GUARD_HEAL_MS      90000            // s_plex_busy cleared if a task never ended
 
 // Response-body caps. HTTPClient::getString() reserves from Content-Length, so an
 // oversized (hostile or simply broken) response would allocate that much internal
