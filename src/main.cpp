@@ -1165,24 +1165,41 @@ static void mainAppTask(void* param) {
     for (;;) {
         esp_task_wdt_reset();
 
-        rebootLogTick();   // RTC breadcrumb, at most once a second
+        // One-second service gate. The housekeeping ticks below all work on
+        // intervals of a second or more (or on a flag that a one-second delay does
+        // not matter for), so running them on every 2-16 ms pass only burned
+        // wake-ups. Nothing in this group counts passes: rebootLogTick,
+        // wifiBootTick and sonosSyncTick compare millis() against their own
+        // deadlines, and favoritesTick/recentsTick only test time gates and flags.
+        // What stays on every pass, on purpose: the touch wake request, the LVGL
+        // timers, processUpdates, checkAutoDim, checkClockTrigger (it samples
+        // ui_playing to debounce 300-500 ms isPlaying=false blips), haTick
+        // (haSnapshotTick counts edges per pass) and the DMA recovery block.
+        // Wrap-safe: the unsigned difference stays correct across the 49-day wrap.
+        static uint32_t last_svc_ms = 0;
+        const uint32_t now_ms = millis();
+        const bool svc_due = (uint32_t)(now_ms - last_svc_ms) >= 1000;
+        if (svc_due) last_svc_ms = now_ms;
+        if (svc_due) {
+            rebootLogTick();   // RTC breadcrumb, at most once a second
 
-        // The long boot reports, once, after the boot burst has drained (#164).
-        static bool boot_reports_done = false;
-        if (!boot_reports_done && millis() > BOOT_REPORT_DELAY_MS) {
-            boot_reports_done = true;
-            reportStoredCoreDump();
-            rebootLogReport();
+            // The long boot reports, once, after the boot burst has drained (#164).
+            static bool boot_reports_done = false;
+            if (!boot_reports_done && millis() > BOOT_REPORT_DELAY_MS) {
+                boot_reports_done = true;
+                reportStoredCoreDump();
+                rebootLogReport();
+            }
+
+            // Anonymous install counter — one HTTPS GET, once, 90s in. No-op until
+            // then, and a no-op forever after it has fired. See include/analytics.h
+            // for exactly what is sent (firmware version and panel size, nothing else).
+            analyticsTick();
+
+            // "A newer version is available" toast. No-op until its interval is due,
+            // and the check itself is gated on WiFi, DMA and the radio being idle.
+            otaBackgroundCheckTick();
         }
-
-        // Anonymous install counter — one HTTPS GET, once, 90s in. No-op until
-        // then, and a no-op forever after it has fired. See include/analytics.h
-        // for exactly what is sent (firmware version and panel size, nothing else).
-        analyticsTick();
-
-        // "A newer version is available" toast. No-op until its interval is due,
-        // and the check itself is gated on WiFi, DMA and the radio being idle.
-        otaBackgroundCheckTick();
 
         // Skip LVGL timer during OTA to prevent PSRAM access during flash writes
         bool skip_updates = false;
@@ -1201,14 +1218,18 @@ static void mainAppTask(void* param) {
             processUpdates();
             checkAutoDim();
             checkClockTrigger();
-            checkWiFiReconnect();
-            sonosSyncTick();   // speaker/group refresh, daily selection + memory check
-            netSupervisorTick();   // Wi-Fi and speaker health, repair ladder (no I/O here)
-            wifiRestartNoticeTick();   // "restarting in N s" notice while the supervisor counts down
-            haTick();          // Home Assistant (ESPHome API); one flag read while off
-            favoritesTick();   // Favorites row data, last-source write
-            logHeapStatus();  // Periodic memory monitoring
-            screenshotPoll();  // serial "screenshot" command — no-op otherwise
+            if (svc_due) {
+                checkWiFiReconnect();
+                sonosSyncTick();   // speaker/group refresh, daily selection + memory check
+                netSupervisorTick();   // Wi-Fi and speaker health, repair ladder (no I/O here)
+                wifiRestartNoticeTick();   // "restarting in N s" notice while the supervisor counts down
+            }
+            haTick();          // Home Assistant (ESPHome API); one flag read while off (per pass: counts edges)
+            if (svc_due) {
+                favoritesTick();   // Favorites row data, last-source write
+                logHeapStatus();  // Periodic memory monitoring
+                screenshotPoll();  // serial "screenshot" command — no-op otherwise
+            }
 
             // ── DMA recovery handler ─────────────────────────────────────────────
             // Art task (PSRAM stack) cannot call esp_restart() or Preferences.begin()
