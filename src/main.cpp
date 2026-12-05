@@ -32,6 +32,7 @@
 #include "chip_rev_logic.h"
 #include "esphome_api.h"
 #include "favorites.h"
+#include "ui_idle.h"
 #if SCREEN_SIZE == 7
 #include "../lib/jd9165_lcd/jd9165_panels.h"
 #endif
@@ -1194,6 +1195,7 @@ static void mainAppTask(void* param) {
             // Screen wake on behalf of the touch sampler, which runs on core 0 and
             // must not touch LVGL's animation list while we walk it here.
             if (touch_take_wake_request()) resetScreenTimeout();
+            ui_idle::tick();   // pause/resume registered LVGL timers on the idle edge
 
             idle_wait_ms = lv_timer_handler();   // ms until LVGL next has work
             processUpdates();
