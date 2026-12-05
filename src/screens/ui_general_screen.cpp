@@ -26,6 +26,7 @@ static lv_obj_t* sw_clock;
 // Forward declaration (defined in ui_sidebar.cpp)
 lv_obj_t* createSettingsSidebar(lv_obj_t* screen, int activeIdx);
 void addHomeAssistantCard(lv_obj_t* content);   // ui_homeassistant_card.cpp
+void addPlexCard(lv_obj_t* content);            // ui_plex_screen.cpp
 void homeAssistantCardRefresh();
 extern bool clock_12h;   // defined with the clock settings; declared here like the sidebar
 
@@ -377,6 +378,7 @@ void createGeneralScreen() {
     }
 
     addHomeAssistantCard(content);
+    addPlexCard(content);
 
     // ────────────────────────────────────────────────────────────────────────
     // CARD — Anonymous stats   (last on the screen, deliberately)

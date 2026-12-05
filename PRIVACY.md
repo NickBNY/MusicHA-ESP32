@@ -80,6 +80,16 @@ Three things to know about it:
 **Settings → Clock → Weather location**. Any setting other than Auto-detect
 skips the lookup completely. Turning the weather widget off also skips it.
 
+## Plex
+
+Plex is off by default. If you turn it on, the panel stores the server address
+and an optional Plex token on the device, unencrypted, the same way it stores
+your Wi-Fi password. Both are sent only to the server you entered, on your own
+network, over plain HTTP. The token is also embedded in the track and artwork
+addresses that are placed in your speakers' queue, so your speakers hold a copy.
+Nothing goes to Plex's cloud services or to this project, and the anonymous
+panel count described above is unchanged.
+
 ## Everything else the panel talks to
 
 All of these are direct requests from the panel, on your own initiative, and

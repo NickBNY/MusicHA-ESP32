@@ -12,6 +12,8 @@
 #include "ui_fonts.h"
 #include "amber_icons.h"
 #include "amber.h"
+#include "ui_plex.h"
+#include "plex_client.h"
 
 // Forward declaration for sidebar (now in ui_sidebar.cpp)
 lv_obj_t* createSettingsSidebar(lv_obj_t* screen, int activeIdx);
@@ -508,6 +510,32 @@ static void buildSourcesList(const String& didl) {
             browsePlayAsync('L', uri, "", "Line-In");   // SOAP off the LVGL task
             lv_screen_load(scr_main);
         }, LV_EVENT_CLICKED, NULL);
+        shown++;
+    }
+
+    // Plex is a source of its own, not part of Sonos' browse tree, so it gets a
+    // synthetic tile like Line-In. Shown only when set up and enabled.
+    if (plexConfigured()) {
+        lv_obj_t* btn = lv_button_create(sources_list);
+        lv_obj_set_size(btn, SX(SOURCE_TILE_W), SY(74));
+        lv_obj_set_style_radius(btn, 12, 0);
+        lv_obj_set_style_shadow_width(btn, 0, 0);
+        lv_obj_set_style_bg_color(btn, AMB_CARD, 0);
+        lv_obj_set_style_bg_color(btn, AMB_BORDER, LV_STATE_PRESSED);
+        lv_obj_set_style_border_width(btn, 1, 0);
+        lv_obj_set_style_border_color(btn, AMB_BORDER, 0);
+        lv_obj_set_style_pad_all(btn, SMIN(15), 0);
+
+        lv_obj_t* ico = lv_label_create(btn);
+        lv_label_set_text(ico, AMB_IC_MUSIC);
+        lv_obj_set_style_text_color(ico, AMB_ACCENT, 0);
+        lv_obj_set_style_text_font(ico, &font_icon_24, 0);
+        lv_obj_align(ico, LV_ALIGN_LEFT_MID, SX(5), 0);
+
+        lv_obj_t* name = ambOneLine(btn, &font_text_16, AMB_TEXT, "Plex", SOURCE_TILE_W - 66);
+        lv_obj_align(name, LV_ALIGN_LEFT_MID, SX(40), 0);
+
+        lv_obj_add_event_cb(btn, [](lv_event_t*) { openPlexRoot(); }, LV_EVENT_CLICKED, NULL);
         shown++;
     }
 
