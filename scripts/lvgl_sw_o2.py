@@ -37,8 +37,10 @@ PATTERN = "*lvgl/src/draw/sw/*"
 #   these flags          internal SRAM +32,360 B, firmware.bin +37,952 B
 #   -O2 -fno-inline      internal SRAM +20,968 B, firmware.bin +24,912 B
 # Internal SRAM is the DMA pool the SDIO radio needs and DMA exhaustion is the
-# documented crash cause. The speed gain is unmeasured. Turning it on needs a
-# hardware soak that watches free DMA (DEBUG_DMA_TELEMETRY) first.
+# documented crash cause. The speed gain is unmeasured. The item was approved in
+# principle assuming no memory cost; the measured cost is why it ships OFF until a
+# hardware soak shows free DMA stays healthy. Enable: lvgl_sw_o2 = 1 in [release_opts].
+# Turning it on needs a hardware soak that watches free DMA (DEBUG_DMA_TELEMETRY).
 O2_FLAGS = ["-O2", "-fno-inline-functions", "-fno-inline-small-functions",
             "--param=max-inline-insns-single=20", "-fno-align-functions",
             "-fno-align-jumps", "-fno-align-loops", "-fno-align-labels"]
