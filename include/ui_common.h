@@ -22,7 +22,7 @@
 #define DEFAULT_WIFI_PASSWORD ""
 
 // Firmware version
-#define FIRMWARE_VERSION "2.5.0"
+#define FIRMWARE_VERSION "2.5.1"
 // Where update checks and downloads come from ("owner/repo"). This fork follows
 // its own releases, so automatic installs are allowed. To follow a different
 // repository, set it in the env build_flags (or a local override):

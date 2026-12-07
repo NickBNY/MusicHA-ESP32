@@ -37,6 +37,8 @@ A wall-mount or desktop remote for Sonos speakers: album art, synced lyrics, ful
 - **Plex**: play music from a Plex Media Server on your network, from **Settings → General → Plex**. Touching the album art opens Sources, Plex included
 - **Remembers your speakers** — the last room or group you picked is stored on the panel and restored at boot. The speaker list refreshes itself after boot and every 4 hours, only while the panel is idle, and a panel that knows no speakers scans again every 10 minutes
 - **Favorites on the player** — the Amber player shows your top 6 Sonos Favorites under Play/Pause, and tapping the album art opens the full Favorites list
+- **Playing favorite highlight and verify**: the favorite that is playing is highlighted on the Amber player. After you pick one, the panel checks for 20 s that it plays and otherwise goes back to what played before
+- **Truthful play/pause**: the button follows what the Sonos reports, including changes from other apps, and is greyed out when the panel cannot reach the speaker
 - **Line-in and TV audio** — dedicated screens when a soundbar is on TV input or a device is on analogue line-in
 - **Sleep timer** — the Sleep button at the bottom of the Amber player stops the music after 15 to 90 minutes, with +15 and Turn off. It sets the speaker's own timer, so one set by voice or in the Sonos app shows on the panel too
 
@@ -181,7 +183,7 @@ Updates**. Choose Stable or Nightly in the channel dropdown; the device selects 
 correct build for its own panel.
 
 Panels follow the releases of this repository. A release is offered only when its
-version is strictly higher than the running one (2.5.0 is offered to 2.4.1). To
+version is strictly higher than the running one (2.5.1 is offered to 2.5.0). To
 publish one, see [Publishing a release](docs/guide/updates.md#publishing-a-release-so-panels-pick-it-up).
 
 Interrupted downloads resume rather than restarting. If a transfer stalls, the panel

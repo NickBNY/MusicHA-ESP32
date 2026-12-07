@@ -9,6 +9,9 @@
 - **Complete library browsing** — every source your speaker exposes, not a fixed list. See [Music sources](/guide/sources)
 - **Favourites from any service** — anything saved in the Sonos app plays from the panel, Spotify and YouTube Music included, with no login on the device
 - **Line-in and TV audio** — dedicated screens when a soundbar is on TV input or something is plugged into the analogue input
+- **Playing favorite highlighted**: the favorite that is playing is highlighted on the Amber player
+- **Verify and revert**: after you pick a favorite, the panel waits up to 20 s for it to play. If it does not, it goes back to what played before. It does not revert while the speaker cannot be reached
+- **Truthful play/pause**: the button shows the state the Sonos reports, so a play or pause from another app shows on the panel. When the panel has no communication with the Sonos, the button is greyed out
 - **Plex** — play music from a Plex Media Server on your network through your Sonos speakers, from **Settings → General → Plex**. See [Music sources](/guide/sources)
 - **Album art opens Sources**: touching the album art opens the Sources screen, Plex included, in every theme
 - **Sleep timer** — the Sleep button at the bottom of the player stops the music after 15 to 90 minutes, with +15 and Turn off. It uses the speaker's own timer, so one set by voice or in the Sonos app shows up on the panel as well. On all three player themes
