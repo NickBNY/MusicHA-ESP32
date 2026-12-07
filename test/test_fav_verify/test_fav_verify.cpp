@@ -165,6 +165,39 @@ void test_feedback_verify_resolve(void) {
     n.resolve(10, true);                                                // not in verify mode: ignored
     TEST_ASSERT_EQUAL(action_fb::PRESSED, n.phase());
 }
+// Combined with the link-down grey-out (transport_link_logic.h): a revert never goes out blind.
+void test_revert_blocked_while_link_down(void) {
+    Verifier v; v.begin(0, W, prevPlaying(), false);
+    TEST_ASSERT_EQUAL(EV_REVERT, v.step(W, notPlaying()));
+    TEST_ASSERT_TRUE(v.revertBlockedByLink());
+    TEST_ASSERT_EQUAL(FAILED_KEEP, v.phase());
+    TEST_ASSERT_FALSE(v.revertStart());                                // no later attempt either
+    TEST_ASSERT_FALSE(v.revertBlockedByLink());
+}
+void test_revert_block_only_when_due(void) {
+    Verifier v; v.begin(0, W, prevPlaying(), false);
+    TEST_ASSERT_FALSE(v.revertBlockedByLink());                        // still verifying
+    TEST_ASSERT_EQUAL(EV_CONFIRMED, v.step(3000, newPlaying()));
+    TEST_ASSERT_FALSE(v.revertBlockedByLink());
+}
+void test_link_down_mid_window_then_tap_again(void) {
+    Verifier v; v.begin(0, W, prevPlaying(), false);
+    Obs off; off.valid = false;                                        // stale snapshot while the link is down
+    TEST_ASSERT_EQUAL(EV_NONE, v.step(5000, off));
+    TEST_ASSERT_EQUAL(EV_REVERT, v.step(W, off));
+    TEST_ASSERT_TRUE(v.revertBlockedByLink());
+    TEST_ASSERT_FALSE(v.begin(W + 100, W, prevPlaying(), false));      // a new tap starts clean
+    TEST_ASSERT_EQUAL(VERIFYING, v.phase());
+}
+void test_feedback_machine_serves_play_after_failed_verify(void) {
+    action_fb::Machine m; m.beginVerify(0, W);
+    m.update(350, action_fb::Observation());
+    m.resolve(400, false);                                             // "Speaker not responding"
+    TEST_ASSERT_EQUAL(action_fb::FAILED, m.update(401, action_fb::Observation()));
+    m.reset();
+    m.begin(5000, action_fb::PAUSE, 0, false);                         // the play button right after
+    TEST_ASSERT_EQUAL(action_fb::PRESSED, m.phase());
+}
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_confirmed_at_3s);
@@ -183,5 +216,9 @@ int main(int, char**) {
     RUN_TEST(test_offline_still_one_revert_attempt);
     RUN_TEST(test_feedback_verify_waits_for_the_caller);
     RUN_TEST(test_feedback_verify_resolve);
+    RUN_TEST(test_revert_blocked_while_link_down);
+    RUN_TEST(test_revert_block_only_when_due);
+    RUN_TEST(test_link_down_mid_window_then_tap_again);
+    RUN_TEST(test_feedback_machine_serves_play_after_failed_verify);
     return UNITY_END();
 }
