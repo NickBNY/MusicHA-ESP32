@@ -39,6 +39,9 @@ bool        favoritesPlayChecked(int index, uint32_t key);
 // Blocking (call off the UI thread): plays the favourite whose title matches and whose
 // type is compatible, if there is one. False when none matches or playback failed.
 bool        favoritesPlayTitleMatch(const char* title, char type);
+// Blocking, for a task that already holds favoritesPlayAcquire(): plays the favourite whose
+// keyTitleSub is key. False when there is none or playback failed.
+bool        favoritesPlayByKeyBlocking(uint32_t key);
 bool        favoritesPlayAcquire();    // shared single-flight guard for play tasks
 void        favoritesPlayRelease();
 // Queues the "last source" write (and the recents bump) for mainAppTask. Task-safe.

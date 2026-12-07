@@ -55,14 +55,34 @@ inline size_t normTitle(const char* in, char* out, size_t cap) {
 }
 // Lower-case; everything before '?' is kept, plus the sid= value of the query when
 // present (a streaming service id), so two different services never collide on a
-// shared object id. The x-rincon-cpcontainer: prefix is kept as it is.
+// shared object id. The x-rincon-cpcontainer: prefix is kept as it is. Before the
+// '?', %XX escapes and the XML entities (&amp; &lt; &gt; &quot; &apos;) are decoded,
+// so the same id written escaped by one source and plain by another is one key.
+inline int hexVal(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
 inline size_t normUri(const char* in, char* out, size_t cap) {
     if (!out || cap == 0) return 0;
     size_t n = 0;
     const char* p = in ? in : "";
     for (; *p && *p != '?'; p++) {
         if (n + 1 >= cap) break;
-        out[n++] = lowerAscii(*p);
+        char c = *p;
+        if (c == '%' && hexVal(p[1]) >= 0 && hexVal(p[2]) >= 0 && (hexVal(p[1]) | hexVal(p[2])) != 0) {
+            c = (char)(hexVal(p[1]) * 16 + hexVal(p[2]));
+            p += 2;
+        } else if (c == '&') {
+            static const struct { const char* ent; char ch; } ents[] = {
+                {"&amp;", '&'}, {"&lt;", '<'}, {"&gt;", '>'}, {"&quot;", '"'}, {"&apos;", '\''}};
+            for (const auto& e : ents) {
+                const size_t l = strlen(e.ent);
+                if (strncmp(p, e.ent, l) == 0) { c = e.ch; p += l - 1; break; }
+            }
+        }
+        out[n++] = lowerAscii(c);
     }
     if (*p == '?') {
         const char* q = strstr(p, "sid=");

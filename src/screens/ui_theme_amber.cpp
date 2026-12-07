@@ -45,6 +45,8 @@
 #include "favorites.h"         // favourites feed the recents grid
 #include "recents.h"           // recents ring, shown in the grid
 #include "action_feedback.h"   // START feedback on a tapped tile
+#include "now_playing.h"       // which tile is playing
+#include "fav_verify.h"        // verify a tapped favourite, restore the previous
 #include "ui_sonos_adapter.h"  // group member count for the header badge
 #include "config.h"
 #include <time.h>
@@ -129,6 +131,10 @@ struct ApTile {
     char      src;        // 'R' ring, 'F' favourites
     int       idx;
     uint32_t  key;
+    uint32_t  keyU, keyT;   // for the now-playing match
+    char      type;         // 'A' album, 'F' other, 'S' station
+    bool      shown;
+    uint8_t   hl;           // npm::Mode last applied to this card
 };
 static ApTile    ap_tile[RC_MAX_TILES];
 static int       ap_grid_slots = 0;                 // cols * rows
@@ -136,6 +142,17 @@ static lv_obj_t* ap_grid_empty = nullptr;           // caption shown when nothin
 static uint32_t  ap_grid_rv = 0xFFFFFFFFu;          // recentsVersion() last painted
 static uint32_t  ap_grid_fv = 0xFFFFFFFFu;          // favoritesVersion() last painted
 static void gridSync(void);
+static void gridHighlight(void);
+// Now-playing highlight: the matched tile gets an accent border and glow, and three
+// equaliser bars in the place of its type icon (one shared set, re-parented).
+static npm::Tracker ap_tracker;
+static npm::Tile    ap_nt[RC_MAX_TILES];             // the tiles as painted, for the match
+static npm::Out     ap_hl_out;                       // what is applied to the cards
+static bool         ap_hl_dirty = true;              // repaint cards: grid repainted or feedback ended
+static bool         ap_hl_was_busy = false;
+static lv_obj_t*    ap_eq = nullptr;
+static lv_obj_t*    ap_eq_bar[3] = {nullptr, nullptr, nullptr};
+static int32_t      ap_icon_x = 0, ap_icon_y = 0, ap_eq_h = 0;
 
 // ── Clock block (shelf #199 and the top clock) ──────────────────────────────
 // One builder and one paint function, instantiated twice: the big clock in the
@@ -407,40 +424,133 @@ static void gridSync(void) {
     for (int i = 0; i < RC_MAX_TILES; i++) {
         ApTile& t = ap_tile[i];
         if (!t.card) continue;
-        if (i >= n || i >= ap_grid_slots) { lv_obj_set_hidden(t.card, true); continue; }
+        if (i >= n || i >= ap_grid_slots) {
+            lv_obj_set_hidden(t.card, true);
+            t.shown = false; ap_nt[i] = npm::Tile();      // a hidden tile never matches
+            continue;
+        }
         const recents::Item& it = pick[i];
         const char* title; const char* sub;
         if (it.src == 'F') { title = fs[it.idx].title; sub = fs[it.idx].sub; }
         else               { title = rs[it.idx].title; sub = rs[it.idx].sub; }
         t.src = it.src; t.idx = it.idx; t.key = it.key;
+        t.keyU = it.keyU; t.keyT = it.keyT; t.type = it.type; t.shown = true;
+        ap_nt[i].keyU = it.keyU; ap_nt[i].keyT = it.keyT; ap_nt[i].key = it.key; ap_nt[i].type = it.type;
         ui_text::setTextIfChanged(t.title, title);
         ui_text::setTextIfChanged(t.icon, it.type == 'S' ? AMB_IC_RADIO : it.type == 'A' ? AMB_IC_MUSIC : AMB_IC_STAR);
         ui_text::setTextIfChanged(t.sub, sub);
         lv_obj_set_hidden(t.card, false);
     }
     if (ap_grid_empty) lv_obj_set_hidden(ap_grid_empty, n > 0);
+    nowPlayingSetTiles(ap_nt, RC_MAX_TILES);
+    ap_hl_dirty = true;       // setTextIfChanged above may have put a type icon back
 }
 
-// True when the tapped tile's title is the album, station or track already playing, so the
-// press cannot change the source key and feedback must confirm on "playing" alone.
-static bool tileIsCurrent(const char* title) {
-    if (!title || !title[0]) return false;
-    SonosDevice* d = sonos.getCurrentDevice();
-    if (!d) return false;
-    SemaphoreHandle_t mtx = sonos.getDeviceMutex();
-    if (xSemaphoreTake(mtx, pdMS_TO_TICKS(10)) != pdTRUE) return true;   // unknown: avoid a false failure
-    const bool same = d->currentAlbum == title || d->radioStationName == title || d->currentTrack == title;
-    xSemaphoreGive(mtx);
-    return same;
+// ── Now-playing highlight ───────────────────────────────────────────────────
+static void eqBarCb(void* v, int32_t h) {
+    lv_obj_t* b = (lv_obj_t*)v;
+    lv_obj_set_height(b, h);
+    lv_obj_set_y(b, ap_eq_h - h);
 }
+static void eqStop(void) {
+    for (int k = 0; k < 3; k++) if (ap_eq_bar[k]) lv_anim_delete(ap_eq_bar[k], eqBarCb);
+    if (ap_eq) lv_obj_add_flag(ap_eq, LV_OBJ_FLAG_HIDDEN);
+}
+// Finite on purpose: 10 up-and-down cycles (about 8 s), then re-armed by the next
+// tick only while the tile is still PLAYING and the panel is awake.
+static void eqRun(void) {
+    static const uint16_t dur[3] = {380, 520, 450};
+    static const uint16_t lo[3]  = {30, 20, 45};
+    for (int k = 0; k < 3; k++) {
+        if (!ap_eq_bar[k] || lv_anim_get(ap_eq_bar[k], eqBarCb)) continue;
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, ap_eq_bar[k]);
+        lv_anim_set_exec_cb(&a, eqBarCb);
+        lv_anim_set_values(&a, ap_eq_h * lo[k] / 100, ap_eq_h);
+        lv_anim_set_duration(&a, dur[k]);
+        lv_anim_set_reverse_duration(&a, dur[k]);
+        lv_anim_set_repeat_count(&a, 10);
+        lv_anim_start(&a);
+    }
+}
+static void tileApply(ApTile& t, uint8_t mode) {
+    if (!t.card) return;
+    const char* glyph = t.type == 'S' ? AMB_IC_RADIO : t.type == 'A' ? AMB_IC_MUSIC : AMB_IC_STAR;
+    if (mode == npm::PLAYING) {
+        lv_obj_set_style_border_width(t.card, 2, 0);
+        lv_obj_set_style_border_color(t.card, AMB_ACCENT, 0);
+        lv_obj_set_style_bg_color(t.card, AMB_ACCENT_WASH, 0);
+        lv_obj_set_style_shadow_width(t.card, SMIN(10), 0);
+        lv_obj_set_style_shadow_color(t.card, AMB_ACCENT, 0);
+        lv_obj_set_style_shadow_opa(t.card, LV_OPA_30, 0);
+        lv_obj_add_flag(t.icon, LV_OBJ_FLAG_HIDDEN);          // the equaliser sits in its place
+    } else if (mode == npm::PAUSED) {
+        lv_obj_set_style_border_width(t.card, 2, 0);
+        lv_obj_set_style_border_color(t.card, AMB_ACCENT_DIM, 0);
+        lv_obj_set_style_bg_color(t.card, AMB_CARD, 0);
+        lv_obj_set_style_shadow_width(t.card, 0, 0);
+        lv_obj_remove_flag(t.icon, LV_OBJ_FLAG_HIDDEN);
+        ui_text::setTextIfChanged(t.icon, AMB_IC_PAUSE);
+        lv_obj_set_style_text_color(t.icon, AMB_TEXT3, 0);
+    } else {
+        lv_obj_set_style_border_width(t.card, 1, 0);
+        lv_obj_set_style_border_color(t.card, AMB_BORDER, 0);
+        lv_obj_set_style_bg_color(t.card, AMB_CARD, 0);
+        lv_obj_set_style_shadow_width(t.card, 0, 0);
+        lv_obj_remove_flag(t.icon, LV_OBJ_FLAG_HIDDEN);
+        ui_text::setTextIfChanged(t.icon, glyph);
+        lv_obj_set_style_text_color(t.icon, AMB_ACCENT, 0);
+    }
+    t.hl = mode;
+}
+// Runs from the 200 ms shelf timer (paused while dimmed, run at once on wake): the
+// snapshot is copied from updateUI(), nothing here locks or touches the network.
+static void gridHighlight(void) {
+    if (!ap_tile[0].card || ap_grid_slots <= 0) return;
+    const npm::Out o = ap_tracker.update(millis(), nowPlayingLive(), ap_nt, RC_MAX_TILES, nowPlayingStarted());
+    // While the START indicator owns a card's styles it is left alone; it is repainted once the
+    // indicator is gone (its restore step would otherwise undo the glow).
+    const bool busy = feedbackActive();
+    if (busy) { ap_hl_was_busy = true; return; }
+    if (ap_hl_was_busy) { ap_hl_was_busy = false; ap_hl_dirty = true; }
+    if (o != ap_hl_out || ap_hl_dirty) {
+        int hi = -1;
+        if (o.mode != npm::OFF) {
+            for (int i = 0; i < RC_MAX_TILES; i++)
+                if (ap_tile[i].card && ap_tile[i].shown && ap_tile[i].key == o.key) { hi = i; break; }
+        }
+        for (int i = 0; i < RC_MAX_TILES; i++) {
+            const uint8_t m = (i == hi) ? (uint8_t)o.mode : (uint8_t)npm::OFF;
+            if (ap_tile[i].hl != m || ap_hl_dirty) tileApply(ap_tile[i], m);
+        }
+        if (hi >= 0 && o.mode == npm::PLAYING && ap_eq) {
+            lv_obj_set_parent(ap_eq, ap_tile[hi].card);
+            lv_obj_set_pos(ap_eq, ap_icon_x, ap_icon_y);
+            lv_obj_remove_flag(ap_eq, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            eqStop();
+        }
+        ap_hl_out = o;
+        ap_hl_dirty = false;
+    }
+    if (o.mode == npm::PLAYING && ap_eq && !ui_idle::idle()) eqRun();
+}
+
 static void tileTapCb(lv_event_t* e) {
     lv_obj_t* card = (lv_obj_t*)lv_event_get_target(e);
     const int i = (int)(intptr_t)lv_obj_get_user_data(card);
     if (i < 0 || i >= RC_MAX_TILES) return;
     const ApTile& t = ap_tile[i];
+    // What plays now is captured before the play task can change it.
+    favVerifyCapture(ap_tracker.out().mode, ap_tracker.out().key);
     const bool started = (t.src == 'F') ? favoritesPlayChecked(t.idx, t.key)
                                         : recentsPlayTile(t.idx, t.key);
-    if (started) feedbackBegin(action_fb::START, card, tileIsCurrent(lv_label_get_text(t.title)));
+    if (started) {
+        npm::Tile nt;
+        nt.keyU = t.keyU; nt.keyT = t.keyT; nt.key = t.key; nt.type = t.type;
+        favVerifyStart(card, nt, lv_label_get_text(t.title));     // progress indicator + 20 s check
+    }
 }
 
 // ── Top clock (artwork top) ─────────────────────────────────────────────────
@@ -623,6 +733,13 @@ static void ap_screen_deleted(lv_event_t*) {
     ap_grid_empty = nullptr;
     ap_grid_rv = 0xFFFFFFFFu;
     ap_grid_fv = 0xFFFFFFFFu;
+    ap_tracker.reset();
+    memset(ap_nt, 0, sizeof(ap_nt));
+    ap_hl_out = npm::Out();
+    ap_hl_dirty = true;
+    ap_hl_was_busy = false;
+    ap_eq = nullptr;
+    ap_eq_bar[0] = ap_eq_bar[1] = ap_eq_bar[2] = nullptr;
     ap_shelf_next = nullptr;
     ap_next_rule  = nullptr;
     ap_lyric_slot = nullptr;
@@ -1223,8 +1340,41 @@ void buildAmberPlayer() {
 
             t.card = c;
             t.src = 'R'; t.idx = 0; t.key = 0;
+            t.keyU = 0; t.keyT = 0; t.type = 'F'; t.shown = false; t.hl = npm::OFF;
             lv_obj_set_hidden(c, true);
         }
+
+        // The equaliser: three bars the size of a tile's type icon, built once and moved onto the
+        // playing tile by gridHighlight(). Hidden until then.
+        ap_icon_x = pad_x;
+        ap_icon_y = sub_y;
+        ap_eq_h = lhic;
+        ap_eq = lv_obj_create(panel_right);
+        lv_obj_set_size(ap_eq, ic_w, lhic);
+        lv_obj_set_style_bg_opa(ap_eq, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(ap_eq, 0, 0);
+        lv_obj_set_style_pad_all(ap_eq, 0, 0);
+        lv_obj_remove_flag(ap_eq, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(ap_eq, LV_OBJ_FLAG_SCROLLABLE);
+        {
+            const int32_t bw = (ic_w - 2 * SMIN(2)) / 3 > 1 ? (ic_w - 2 * SMIN(2)) / 3 : 1;
+            for (int k = 0; k < 3; k++) {
+                lv_obj_t* b = lv_obj_create(ap_eq);
+                ap_eq_bar[k] = b;
+                lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE);
+                lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+                lv_obj_set_style_bg_color(b, AMB_LIVE, 0);
+                lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+                lv_obj_set_style_border_width(b, 0, 0);
+                lv_obj_set_style_radius(b, 1, 0);
+                lv_obj_set_style_pad_all(b, 0, 0);
+                lv_obj_set_width(b, bw);
+                lv_obj_set_x(b, k * (bw + SMIN(2)));
+                eqBarCb(b, ap_eq_h * (k == 1 ? 90 : k == 0 ? 55 : 75) / 100);
+            }
+        }
+        park(ap_eq);
+        lv_obj_add_flag(ap_eq, LV_OBJ_FLAG_HIDDEN);
 
         ap_grid_empty = lv_label_create(panel_right);
         lv_obj_set_size(ap_grid_empty, W, lh12);

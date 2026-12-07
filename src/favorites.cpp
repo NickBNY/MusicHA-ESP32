@@ -10,6 +10,8 @@
 #include "recents.h"
 #include "plex_client.h"
 #include "net_supervisor_logic.h"
+#include "fav_verify.h"
+#include "now_playing.h"
 
 #define FAV_TITLE_MAX   48
 #define FAV_XML_MAX     3000     // a favorite's DIDL <item> with its r:resMD
@@ -149,6 +151,7 @@ static void fetchTask(void*) {
 void favoritesTick() {
     recentsTick();             // loads/saves the recents ring; needs this task's stack
     favoritesFlushPending();   // cheap flag test; the NVS write needs this task's stack
+    favVerifyPoll();           // cheap flag test; reports a finished revert on the LVGL task
     static uint32_t last_look = 0;
     const uint32_t now = millis();
     if ((uint32_t)(now - last_look) < SYNC_POLL_MS) return;
@@ -204,6 +207,7 @@ void lastSourceSave(char kind, const String& uri, const String& meta, const Stri
     if (uri.length() == 0 || uri.length() > 900 || meta.length() > 3000) return;
     // Before the "unchanged" return below: replaying the same source still bumps it.
     recentsNotePlayed(kind, uri, meta, title);
+    nowPlayingNoteSource(kind, uri, title);
     const String k(kind);
     if (wifiPrefs.getString(NVS_KEY_LAST_SRC_URI, "") == uri &&
         wifiPrefs.getString(NVS_KEY_LAST_SRC_KIND, "") == k) return;   // unchanged: spare the flash
@@ -286,6 +290,7 @@ bool favoritesGuardsHeal(uint32_t now) {
     if (s_playing_task && netsup::guardExpired(now, s_play_since, 120000UL)) {
         s_play_since = 0; s_playing_task = false; healed = true;
     }
+    if (favVerifyHeal(now)) healed = true;
     return healed;
 }
 
@@ -296,7 +301,7 @@ static void playFavTask(void* arg) {
         if (idx >= 0 && idx < s_count && s_fav[idx].xml) xml = String(s_fav[idx].xml);
         xSemaphoreGive(s_lock);
     }
-    if (xml.length() > 0) favoritePlayItemXML(xml);
+    if (xml.length() == 0 || !favoritePlayItemXML(xml)) favVerifyNoteStartFailed();
     s_play_since = 0;
     s_playing_task = false;
     vTaskDelete(NULL);
@@ -328,6 +333,15 @@ bool favoritesPlayChecked(int index, uint32_t key) {
     const bool match = index >= 0 && index < s_count && s_fav[index].key == key;
     xSemaphoreGive(s_lock);
     return match && startFavPlay(index);
+}
+bool favoritesPlayByKeyBlocking(uint32_t key) {
+    if (key == 0 || !s_lock || xSemaphoreTake(s_lock, pdMS_TO_TICKS(500)) != pdTRUE) return false;
+    String xml;
+    for (int i = 0; i < s_count; i++) {
+        if (s_fav[i].key == key && s_fav[i].xml) { xml = String(s_fav[i].xml); break; }
+    }
+    xSemaphoreGive(s_lock);
+    return xml.length() > 0 && favoritePlayItemXML(xml);
 }
 // Runs on a play task (blocking): the favourite is copied out under the lock, then played.
 bool favoritesPlayTitleMatch(const char* title, char type) {

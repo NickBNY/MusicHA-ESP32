@@ -40,3 +40,6 @@ int      recentsSnapshot(RecentView* out, int max);
 // Replays entry idx if it still has the given key. False when busy, out of range or the
 // list changed since it was painted; true means a play task was started.
 bool     recentsPlayTile(int idx, uint32_t key);
+// Blocking, for a task that already holds favoritesPlayAcquire(): replays the entry whose
+// keyTitleSub is key. False when there is none or playback failed.
+bool     recentsReplayByKeyBlocking(uint32_t key);

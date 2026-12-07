@@ -16,6 +16,13 @@
  * captured at the press; when the tile was already the current source
  * (alreadyCurrent) the key cannot change, so playing for 500 ms, or playing
  * after a not-playing sighting, is the confirmation.
+ *
+ * VERIFY mode (beginVerify): a START that the caller judges. The machine does not
+ * confirm or time out on its own; it stays in WAITING (the progress indicator stays
+ * up) until resolve(ok) is called, which enters CONFIRMED or FAILED. A resolve that
+ * arrives during the PRESSED ripple is applied when WAITING is reached. If nobody
+ * resolves within verifyMs + VERIFY_SLACK_MS the machine fails by itself, so an
+ * indicator can never be left up.
  */
 #include <stdint.h>
 namespace action_fb {
@@ -26,7 +33,9 @@ static const uint32_t TIMEOUT_TOGGLE_MS  = 8000;    // PLAY / PAUSE
 static const uint32_t TIMEOUT_START_MS   = 12000;   // a service start takes longer
 static const uint32_t CONFIRMED_MS       = 700;
 static const uint32_t FAILED_MS          = 1800;
+static const uint32_t VERIFY_FAILED_MS   = 3500;     // the failure text must be readable
 static const uint32_t ALREADY_CURRENT_MS = 500;
+static const uint32_t VERIFY_SLACK_MS    = 3000;     // safety net past the verify window
 struct Observation {
     bool     playing;
     uint32_t key;
@@ -52,6 +61,8 @@ struct Machine {
     bool     playingSeen   = false;
     uint32_t t_playing     = 0;
     uint8_t  enteredMask   = 0;     // one-shot flags, bit per Phase
+    uint32_t verifyMs      = 0;     // > 0: verify mode, the caller resolves
+    uint8_t  pendingResolve = 0;    // 1 ok, 2 failed: arrived before WAITING
     static uint32_t elapsed(uint32_t now, uint32_t at) { return (uint32_t)(int32_t)(now - at); }
     void enter(Phase p, uint32_t now) {
         ph = p;
@@ -64,9 +75,22 @@ struct Machine {
         t_begin = now; t_phase = now; t_playing = now;
         sawNotPlaying = false; playingSeen = false;
         enteredMask = 0;
+        verifyMs = 0; pendingResolve = 0;
         enter(PRESSED, now);
     }
-    void reset() { ph = IDLE; enteredMask = 0; sawNotPlaying = false; playingSeen = false; }
+    // A START whose outcome the caller decides (see the header comment).
+    void beginVerify(uint32_t now, uint32_t windowMs) {
+        begin(now, START, 0, false);
+        verifyMs = windowMs;
+    }
+    bool verifying() const { return verifyMs != 0 && (ph == PRESSED || ph == WAITING); }
+    // The caller's verdict. Ignored outside verify mode or when already resolved.
+    void resolve(uint32_t now, bool ok) {
+        if (verifyMs == 0) return;
+        if (ph == PRESSED) { pendingResolve = ok ? 1 : 2; return; }
+        if (ph == WAITING) enter(ok ? CONFIRMED : FAILED, now);
+    }
+    void reset() { ph = IDLE; enteredMask = 0; sawNotPlaying = false; playingSeen = false; verifyMs = 0; pendingResolve = 0; }
     Phase phase() const { return ph; }
     bool busy() const { return ph != IDLE; }
     // True once after the machine entered `p`, so the UI starts each effect once.
@@ -94,7 +118,7 @@ struct Machine {
             return ph;
         }
         if (ph == FAILED) {
-            if (elapsed(now, t_phase) >= FAILED_MS) ph = IDLE;
+            if (elapsed(now, t_phase) >= (verifyMs ? VERIFY_FAILED_MS : FAILED_MS)) ph = IDLE;
             return ph;
         }
         if (ph == PRESSED) {
@@ -102,6 +126,11 @@ struct Machine {
             enter(WAITING, now);
         }
         // WAITING
+        if (verifyMs != 0) {
+            if (pendingResolve) { const bool ok = pendingResolve == 1; pendingResolve = 0; enter(ok ? CONFIRMED : FAILED, now); }
+            else if (elapsed(now, t_begin) >= verifyMs + VERIFY_SLACK_MS) enter(FAILED, now);
+            return ph;
+        }
         if (matches(now, o)) enter(CONFIRMED, now);
         else if (elapsed(now, t_begin) >= timeoutMs()) enter(FAILED, now);
         return ph;

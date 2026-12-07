@@ -12,6 +12,7 @@
 #include "amber_icons.h"
 #include "ui_fonts.h"
 #include "ui_scale.h"
+#include "fav_verify.h"
 using namespace action_fb;
 #define FB_TICK_MS 150
 static Machine     s_m;
@@ -24,6 +25,8 @@ static lv_obj_t*   s_check  = nullptr;
 static lv_obj_t*   s_toast  = nullptr;
 static bool        s_is_play_btn = false;
 static bool        s_user1 = false;           // LV_STATE_USER_1 applied to the anchor
+static FeedbackJudgeFn s_judge = nullptr;     // verify mode: decides CONFIRMED / FAILED
+static char        s_toast_text[80];          // verify mode: the failure text
 // What the anchor looked like before the effects touched it.
 static lv_opa_t    s_sv_opa = LV_OPA_COVER;
 static int32_t     s_sv_sh_w = 0;
@@ -55,7 +58,10 @@ static void anchor_deleted_cb(lv_event_t*) {
     if (s_timer) { lv_timer_delete(s_timer); s_timer = nullptr; }
     s_anchor = s_ring = s_spin = s_sweep = s_check = s_toast = nullptr;
     s_user1 = false;
+    s_judge = nullptr;
+    s_toast_text[0] = '\0';
     s_m.reset();
+    favVerifyCancel();          // the screen was rebuilt: nothing is left to drive the verification
 }
 static void delFx(lv_obj_t*& o) {
     if (o) { lv_obj_t* t = o; o = nullptr; lv_obj_delete(t); }
@@ -198,7 +204,8 @@ static void showToast() {
     lv_obj_set_style_radius(t, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_pad_hor(t, SMIN(10), 0);
     lv_obj_set_style_pad_ver(t, SMIN(4), 0);
-    lv_label_set_text(t, "Sonos did not respond");
+    lv_obj_set_style_max_width(t, SMIN(240), 0);
+    lv_label_set_text(t, s_toast_text[0] ? s_toast_text : "Sonos did not respond");
     lv_obj_update_layout(t);
     const int32_t tw = lv_obj_get_width(t), th = lv_obj_get_height(t);
     const int32_t pw = lv_obj_get_width(parent), ph = lv_obj_get_height(parent);
@@ -221,6 +228,8 @@ static void finish() {
         lv_obj_remove_event_cb(s_anchor, anchor_deleted_cb);
         s_anchor = nullptr;
     }
+    s_judge = nullptr;
+    s_toast_text[0] = '\0';
     s_m.reset();
 }
 // ── Observation ─────────────────────────────────────────────────────────────
@@ -240,8 +249,18 @@ static void tick_cb(lv_timer_t*) {
         if (s_timer) { lv_timer_delete(s_timer); s_timer = nullptr; }
         return;
     }
-    Observation o;
-    if (!observe(o, 10)) return;                       // retry on the next tick
+    Observation o; o.playing = false; o.key = 0;
+    if (s_m.verifying() && s_judge) {
+        // Verify mode: the caller decides. No device lock is taken here.
+        const uint32_t now = millis();
+        s_toast_text[0] = '\0';
+        const int v = s_judge(now, s_toast_text, sizeof(s_toast_text));
+        if (v == 1) s_m.resolve(now, true);
+        else if (v == 2) s_m.resolve(now, false);
+        else if (v == 3) { finish(); return; }
+    } else if (!observe(o, 10)) {
+        return;                                        // retry on the next tick
+    }
     const Phase p = s_m.update(millis(), o);
     if (s_m.entered(WAITING)) {
         stopWaitingEffect();
@@ -267,6 +286,7 @@ static void tick_cb(lv_timer_t*) {
 }
 // ── Public ──────────────────────────────────────────────────────────────────
 void feedbackCancel() {
+    favVerifyCancel();
     if (s_anchor) finish();
     else if (s_timer) { lv_timer_delete(s_timer); s_timer = nullptr; }
 }
@@ -306,3 +326,12 @@ bool feedbackBegin(Kind kind, lv_obj_t* anchor, bool alreadyCurrent) {
     s_timer = lv_timer_create(tick_cb, FB_TICK_MS, nullptr);
     return true;
 }
+bool feedbackBeginVerify(lv_obj_t* anchor, uint32_t windowMs, FeedbackJudgeFn judge) {
+    if (!anchor || !judge) return false;
+    if (!feedbackBegin(START, anchor, false)) return false;   // effects, timer and baseline as for any START
+    s_m.beginVerify(millis(), windowMs);                      // same t_begin, now judged by the caller
+    s_m.entered(PRESSED);
+    s_judge = judge;
+    return true;
+}
+bool feedbackActive() { return s_anchor != nullptr; }

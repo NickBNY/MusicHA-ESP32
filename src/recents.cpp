@@ -6,6 +6,8 @@
 #include "favorites.h"
 #include "recents.h"
 #include "plex_client.h"
+#include "fav_verify.h"
+#include "now_playing.h"
 static recents::Ring       s_ring;
 static recents::Observer   s_observer;
 static SemaphoreHandle_t   s_lock = nullptr;
@@ -90,6 +92,7 @@ void recentsTick() {
             const int n = recents::parse(text.c_str(), s_ring);
             s_gate.setBaseline(recents::fnv1a(text.c_str()));
             s_loaded = true;
+            nowPlayingSeedFromNvs();
             bump();
             xSemaphoreGive(s_lock);
             Serial.printf("[RC] Loaded %d recent item(s)\n", n);
@@ -133,26 +136,44 @@ int recentsSnapshot(RecentView* out, int max) {
 // ── Replay ──────────────────────────────────────────────────────────────────
 static recents::Entry    s_play;            // private copy for the task, guarded by s_play_busy
 static volatile bool     s_play_busy = false;
-static void recPlayTask(void*) {
+// Blocking: plays one stored entry the way a tap does. Call off the LVGL task.
+static bool replayEntry(const recents::Entry& pl) {
     bool ok = false;
     // Without metadata a container or station often fails silently, so a favourite of
     // the same name (which carries its own) is tried first.
-    if (s_play.play == 'X') ok = plexPlayRef(s_play.uri, true, s_play.title, s_play.sub);   // remembers itself
-    else if (!s_play.hasMeta()) ok = favoritesPlayTitleMatch(s_play.title, s_play.type);
-    if (!ok && s_play.play != 'X') {
-        const String uri(s_play.uri), meta(s_play.meta), title(s_play.title);
-        if (s_play.play == 'C')      ok = sonos.playContainer(uri.c_str(), meta.c_str());
-        else if (s_play.play == 'P') ok = sonos.playPlaylist(uri.c_str(), title.c_str());
-        else                         ok = sonos.playURI(uri.c_str(), meta.c_str());
+    if (pl.play == 'X') ok = plexPlayRef(pl.uri, true, pl.title, pl.sub);   // remembers itself
+    else if (!pl.hasMeta()) ok = favoritesPlayTitleMatch(pl.title, pl.type);
+    if (!ok && pl.play != 'X') {
+        const String uri(pl.uri), meta(pl.meta), title(pl.title);
+        if (pl.play == 'C')      ok = sonos.playContainer(uri.c_str(), meta.c_str());
+        else if (pl.play == 'P') ok = sonos.playPlaylist(uri.c_str(), title.c_str());
+        else                     ok = sonos.playURI(uri.c_str(), meta.c_str());
         // A meta-less URI is a single observed track: do not store it as the last source,
         // or "play the latest selection" would replay one track instead of the album.
-        if (ok && !(s_play.play == 'U' && !s_play.hasMeta()))
-            favoritesRememberPlayed(s_play.play, uri, meta, title);   // bumps recency
+        if (ok && !(pl.play == 'U' && !pl.hasMeta()))
+            favoritesRememberPlayed(pl.play, uri, meta, title);   // bumps recency
     }
-    if (!ok) Serial.printf("[RC] Replay failed: %s\n", s_play.title);
+    if (!ok) Serial.printf("[RC] Replay failed: %s\n", pl.title);
+    return ok;
+}
+static void recPlayTask(void*) {
+    const bool ok = replayEntry(s_play);
+    if (!ok) favVerifyNoteStartFailed();
     s_play_busy = false;
     favoritesPlayRelease();
     vTaskDelete(NULL);
+}
+// For the revert task, which already holds the play guard: the entry whose key
+// (keyTitleSub) is `key`, found again because the ring reorders as things are played.
+bool recentsReplayByKeyBlocking(uint32_t key) {
+    if (key == 0 || !takeLock(50)) return false;
+    recents::Entry e;
+    bool found = false;
+    for (int i = 0; i < s_ring.count(); i++) {
+        if (recents::keyTitleSub(s_ring.at(i).title, s_ring.at(i).sub) == key) { e = s_ring.at(i); found = true; break; }
+    }
+    xSemaphoreGive(s_lock);
+    return found && replayEntry(e);
 }
 bool recentsPlayTile(int idx, uint32_t key) {
     if (s_play_busy || idx < 0) return false;

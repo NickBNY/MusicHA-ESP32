@@ -263,6 +263,9 @@
 // Favorites kept in memory for the player (the tile grid draws up to 12 of them).
 #define FAV_SHOWN                12
 #define FAV_REFRESH_MS           (30UL * 60UL * 1000UL)
+// A tapped favorite must be PLAYING on the speaker within this long, or the previous
+// source is restored (include/fav_verify_logic.h, src/fav_verify.cpp).
+#define FAV_VERIFY_MS            20000UL
 // Auto-update: install a newer release found by the daily check once nobody has
 // touched the panel for this long. Music playing does not delay it: the restart
 // does not stop the speaker. Off-switch lives on the Update screen.

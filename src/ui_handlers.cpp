@@ -23,6 +23,8 @@
 #include "favorites.h"
 #include "recents.h"
 #include "action_feedback.h"
+#include "now_playing.h"
+#include "fav_verify.h"
 #include "amber.h"
 #include <esp_task_wdt.h>
 #include "ui_fonts.h"
@@ -213,10 +215,12 @@ void ev_album_tap(lv_event_t* e) {
 }
 
 void ev_prev(lv_event_t* e) {
+    favVerifyCancel();   // a newer user action wins over a pending favourite check
     sonos.previous();
 }
 
 void ev_next(lv_event_t* e) {
+    favVerifyCancel();
     sonos.next();
 }
 
@@ -2994,6 +2998,8 @@ void updateUI() {
         return;  // polling is mid-write; skip this UI tick (retries in ~200ms)
     }
     recentsObserve(d->isPlaying, d->isRadioStation, d->isLineIn || d->isTvAudio,
+                   s_track, s_artist, s_album, s_station, s_uri);
+    nowPlayingFeed(d->isPlaying, d->isRadioStation, d->isLineIn || d->isTvAudio,
                    s_track, s_artist, s_album, s_station, s_uri);
 
     // Title
