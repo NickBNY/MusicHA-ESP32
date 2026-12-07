@@ -8,6 +8,7 @@
 #include "ui_scale.h"
 #include "ui_icons.h"
 #include "action_feedback.h"
+#include "fav_verify.h"
 using namespace transport_link;
 #define TUI_MAX_OBJS    24
 #define TUI_VIEW_MS     400
