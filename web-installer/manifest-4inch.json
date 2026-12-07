@@ -1,0 +1,28 @@
+{
+  "name": "SonosESP — 4\" Screen (GUITION JC4880P443C)",
+  "version": "2.5.1",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32-P4",
+      "parts": [
+        {
+          "path": "bootloader.bin",
+          "offset": 8192
+        },
+        {
+          "path": "partitions.bin",
+          "offset": 32768
+        },
+        {
+          "path": "boot_app0.bin",
+          "offset": 57344
+        },
+        {
+          "path": "firmware-4inch.bin",
+          "offset": 65536
+        }
+      ]
+    }
+  ]
+}

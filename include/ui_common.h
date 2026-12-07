@@ -1,0 +1,468 @@
+#ifndef UI_COMMON_H
+#define UI_COMMON_H
+
+#include <Arduino.h>
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
+#include <Preferences.h>
+#include <Update.h>
+#include <ArduinoJson.h>
+#include "lvgl.h"
+#include "ui_icons.h"
+#include "display_driver.h"
+#include "touch_driver.h"
+#include "sonos_controller.h"
+#include "esp_heap_caps.h"
+#include "ui_scale.h"   // SX()/SY()/SMIN() resolution-relative scaling
+#include "transport_ui.h"   // truthful play/pause glyph and the link-down grey-out
+
+// Default WiFi credentials (empty = force WiFi setup via UI)
+#define DEFAULT_WIFI_SSID ""
+#define DEFAULT_WIFI_PASSWORD ""
+
+// Firmware version
+#define FIRMWARE_VERSION "2.5.1"
+// Where update checks and downloads come from ("owner/repo"). This fork follows
+// its own releases, so automatic installs are allowed. To follow a different
+// repository, set it in the env build_flags (or a local override):
+// -DGITHUB_REPO=\"owner/repo\"
+#include "auto_update.h"   // AUTOUPDATE_DEFAULT_REPO, the default for GITHUB_REPO
+#ifndef GITHUB_REPO
+#define GITHUB_REPO AUTOUPDATE_DEFAULT_REPO
+#endif
+// 1 = also accept AUTOMATIC installs from the upstream project (OpenSurface/
+// SonosESP, only relevant if GITHUB_REPO is pointed back at it). Off by default:
+// an automatic install replaces the whole firmware, so it only runs from a repo
+// the builder chose (see include/auto_update.h and docs/guide/updates.md).
+#ifndef AUTOUPDATE_ALLOW_UPSTREAM
+#define AUTOUPDATE_ALLOW_UPSTREAM 0
+#endif
+#define GITHUB_API_URL "https://api.github.com/repos/" GITHUB_REPO "/releases/latest"
+#include "auto_update.h"
+static constexpr bool kAutoInstallSourceOk =
+    auto_update::sourceAllowedForAutoInstall(GITHUB_REPO, AUTOUPDATE_ALLOW_UPSTREAM);
+
+// Album art configuration
+//
+// ART_SIZE is the DESIGN-space square, like every other number wrapped in
+// SX/SY/SMIN. ART_PX is what the art is actually decoded at, which must equal
+// the on-screen box or LVGL ends up transforming the image to fit.
+//
+// That distinction is the whole of issue #89's rounded-corner complaint. The
+// 7" drew a 420px bitmap scaled up into a 525px widget, and lv_image builds its
+// clip mask from the SOURCE dimensions:
+//
+//     lv_area_set(&draw_dsc.image_area, x1, y1, x1 + img->w - 1, y1 + img->h - 1);
+//     draw_dsc.clip_radius = lv_obj_get_style_radius(obj, LV_PART_MAIN);
+//
+// so the rounded mask covered only the top-left 420x420 of a 525x525 draw and
+// the real corners were never masked — square on the 7", correct on the 4"
+// where the scale is exactly 1:1 and nothing transforms. Decoding at ART_PX
+// removes the transform entirely, which fixes the corners and also stops the
+// 7" showing an upscaled, soft image.
+//
+// On the 4" SMIN(420) == 420, so ART_PX == ART_SIZE and nothing changes at all.
+#define ART_SIZE 420
+#define ART_PX   SMIN(ART_SIZE)
+// 512KB. Was 280KB "to allow Spotify 640x640", but a Sonos Five serving
+// x-sonosapi-hls-static art at maxWidth=600 returns 292KB - over the old cap, so
+// that cover could never load and fell back to the placeholder. Streaming
+// services have simply outgrown the number.
+//
+// It is one PSRAM allocation and the panel idles with ~25MB of PSRAM free, so
+// the extra 232KB is not a meaningful cost. Kept finite because the buffer is
+// filled from a chunked stream with no declared length: without a ceiling a
+// misbehaving server could stream until the heap gives out.
+#define MAX_ART_SIZE 512000          // 512KB max - streaming-service art runs ~300KB
+#define ART_CHUNK_SIZE 4096          // 4KB chunks for HTTP downloads
+
+// Network configuration
+#define NETWORK_MUTEX_TIMEOUT_MS 5000    // Timeout for acquiring network mutex (SOAP)
+#define NETWORK_MUTEX_TIMEOUT_ART_MS 10000 // Longer timeout for album art downloads
+
+
+// ============================================================================
+// Color Theme - extern declarations
+// ============================================================================
+// Surfaces — COL_SCREEN is the page itself; COL_BG is a panel/list sitting on
+// it. They are NOT interchangeable and were never meant to be the same value.
+extern lv_color_t COL_SCREEN;        // screen background
+extern lv_color_t COL_BG;            // panel / list background
+extern lv_color_t COL_CARD;          // raised card
+extern lv_color_t COL_CARD2;         // card in a highlighted / current row
+extern lv_color_t COL_MENU;          // open dropdown list
+
+// Controls
+extern lv_color_t COL_BTN;
+extern lv_color_t COL_BTN_PRESSED;
+extern lv_color_t COL_SELECTED;      // selection highlight, and the slider/bar groove
+extern lv_color_t COL_BORDER;
+
+// Text
+extern lv_color_t COL_TEXT;          // primary
+extern lv_color_t COL_TEXT2;         // secondary
+extern lv_color_t COL_TEXT3;         // tertiary / hint
+extern lv_color_t COL_TEXT_FAINT;    // faint status text laid over artwork
+
+// Semantic — these carry meaning, so they are not interchangeable with the
+// accent even when they happen to look similar.
+extern lv_color_t COL_ACCENT;
+extern lv_color_t COL_ERROR;         // failure / offline
+extern lv_color_t COL_OK;            // success / online
+extern lv_color_t COL_WARN;          // caution
+extern lv_color_t COL_HEART;         // favourite — a role, not a generic red
+// Semantic SURFACE colours. COL_ERROR/COL_OK are foreground tints (light salmon,
+// light green) and are unreadable as button backgrounds, so destructive and
+// affirmative buttons need their own dark surfaces. These carry the exact values
+// that were previously inline literals, so nothing changes visually.
+extern lv_color_t COL_ERROR_SURFACE;        // destructive button bg (Remove)
+extern lv_color_t COL_OK_SURFACE;           // affirmative button bg (Add)
+extern lv_color_t COL_OK_SURFACE_PRESSED;   // ...its pressed state
+extern lv_color_t COL_OK_STRONG;            // prominent confirm CTA (boot panel wizard)
+
+// ============================================================================
+// Global Objects - extern declarations
+// ============================================================================
+extern SonosController sonos;
+extern Preferences wifiPrefs;
+
+// Display brightness settings
+extern int brightness_level;
+extern int brightness_dimmed;
+extern int autodim_timeout;
+// Night (issue #172): see nightNow() in ui_handlers.cpp. Times are minutes past
+// midnight, so the window can cross midnight.
+extern bool night_enabled;
+extern int  night_from_min;
+extern int  night_to_min;
+extern int  night_level;        // where the screen rests at night; 0 = off
+extern int  night_touch_level;  // what a touch at night wakes it to
+// millis() of the last wake-from-dim during night hours. The clock screen reads
+// it so the touch that lit the screen does not also dismiss the clock.
+extern volatile uint32_t night_wake_ms;
+
+// True when night hours are on AND the clock has a real time AND now is inside
+// the window. Before NTP syncs there is no clock to judge by, so it is false.
+bool nightNow();
+extern int panel_variant;   // PANEL_VARIANT_* — which 7" LCD panel is fitted
+extern bool lyrics_enabled;
+extern bool auto_update_enabled;   // install updates found by the daily check (default on)
+// Amber player theme only: swap the Next-up / lyrics shelf for a clock (#199).
+extern bool amber_shelf_clock;
+// Anonymous install counter (see analytics.h for the full payload). Persisted
+// to NVS; ANALYTICS_ENABLED is only the factory default.
+extern bool analytics_enabled;
+extern bool blur_bg_enabled;
+extern String pending_wifi_ssid;        // issue #85: creds awaiting persistence
+extern String pending_wifi_pass;
+extern volatile bool wifi_creds_need_save;
+// Set while a user Wi-Fi scan or connect runs; checkWiFiReconnect() stands aside.
+extern volatile bool wifi_user_op_in_progress;
+extern volatile uint32_t wifi_op_since;   // millis() | 1 when the flag above was set, 0 when clear
+// One-shot guard healers (each clears a guard whose task never ended). Return true
+// if something was cleared. All are called from mainAppTask by the supervisor.
+bool uiHandlersGuardsHeal(uint32_t now);         // s_scan_busy 150 s, wifi_user_op_in_progress 90 s
+bool deferredDiscoveryGuardsHeal(uint32_t now);  // deferred_discovery_running 180 s
+// Wi-Fi recovery used by the network supervisor (src/main.cpp). mainAppTask only:
+// wifiFullCycle() pumps LVGL for up to ~32 s and never restarts the chip.
+bool wifiFullCycle();        // stop, drain, reconnect with saved credentials; refused during OTA
+void wifiSoftReconnect();    // WiFi.reconnect(), skipped while a user Wi-Fi op runs
+// Written by touchSamplerTask (core 0), read/written by checkAutoDim() on
+// mainAppTask (core 1). volatile so core 1 cannot hold a stale cached value and
+// re-dim the screen under the user's finger immediately after a wake.
+extern volatile uint32_t last_touch_time;
+extern volatile bool screen_dimmed;
+
+// Screen objects
+extern lv_obj_t *scr_main, *scr_devices, *scr_queue, *scr_settings;
+extern lv_obj_t *scr_wifi, *scr_sources, *scr_browse, *scr_display, *scr_ota, *scr_groups, *scr_general;
+extern lv_obj_t *scr_clock, *scr_clock_settings;
+
+// Main screen UI elements
+extern lv_obj_t *img_album, *lbl_title, *lbl_artist, *lbl_album, *lbl_time, *lbl_time_remaining;
+extern lv_obj_t *lbl_lyrics_status;  // Lyrics status indicator (top of album art)
+// The "LRC" chip in the player header. An INDICATOR, not a control: it lights
+// when the current track actually has synced lyrics. Turning lyrics on and off
+// belongs in Settings > General and having two places to do it invites them to
+// disagree. NULL for a theme that has no such chip.
+extern lv_obj_t *btn_lyrics;
+extern lv_obj_t *btn_play, *btn_prev, *btn_next, *btn_mute, *btn_shuffle, *btn_repeat, *btn_queue;
+extern lv_obj_t *slider_progress, *slider_vol;
+extern lv_obj_t *panel_right, *panel_art;
+extern lv_obj_t *img_next_album, *lbl_next_title, *lbl_next_artist, *lbl_next_header;
+extern lv_obj_t *lbl_wifi_icon, *lbl_device_name;
+
+// Lists and status labels
+extern lv_obj_t *list_devices, *list_queue, *lbl_status, *lbl_queue_status;
+extern lv_obj_t *list_groups, *lbl_groups_status;
+
+// WiFi screen elements
+extern lv_obj_t *art_placeholder, *list_wifi, *lbl_wifi_status, *ta_password, *kb;
+extern lv_obj_t *btn_wifi_scan, *btn_wifi_connect, *lbl_scan_text;
+extern lv_obj_t *pw_strip, *lbl_pw_ssid, *spinner_wifi_scan;
+extern lv_obj_t *btn_sonos_scan, *spinner_scan;
+extern lv_obj_t *btn_groups_scan, *spinner_groups_scan;
+
+// Album art — rendering state
+extern lv_img_dsc_t art_dsc;
+extern uint16_t *art_buffer;
+extern uint16_t *art_temp_buffer;
+extern String last_art_url, pending_art_url;
+extern String lyrics_last_track;
+extern bool lyrics_deferred;   // fetch skipped while idle; ui_idle::tick() clears it on wake (LVGL task only)
+extern volatile bool art_ready;
+extern volatile bool art_show_placeholder;
+extern SemaphoreHandle_t art_mutex;
+extern volatile uint32_t dominant_color;   // art task writes, UI reads — aligned 32-bit, atomic on RISC-V
+extern volatile bool color_ready;
+extern int art_offset_x, art_offset_y;
+
+// Blur background — blurred art scaled to full screen (replaces ambient color animation)
+extern lv_img_dsc_t blur_bg_dsc;
+extern uint16_t*    blur_bg_buf;
+extern volatile bool blur_bg_ready;
+extern volatile bool blur_bg_valid;   // blur_bg_buf matches the current artwork
+extern lv_obj_t*    img_blur_bg;
+extern lv_obj_t*    lbl_linein_icon;
+extern lv_obj_t*    lbl_linein_subtitle;
+extern lv_obj_t*    lbl_tv_icon;
+extern lv_obj_t*    lbl_tv_subtitle;
+extern lv_color_t   g_ambient_bright;  // Current 3× brightened dominant color for playback buttons
+extern bool is_sonos_radio_art;
+extern bool pending_is_station_logo;
+
+// SDIO crash defence — network timing globals
+extern SemaphoreHandle_t network_mutex;
+extern volatile unsigned long last_network_end_ms;
+// Health stamps for the connectivity supervisor. Each is one aligned word written
+// by a single task and read without a lock; a stamp is millis() | 1 so 0 means
+// "never". Wrap-safe comparison goes through netsup:: (net_supervisor_logic.h).
+extern volatile uint32_t last_soap_ok_ms;      // sendSOAP got 200 or 500 from the selected speaker
+extern volatile uint32_t poll_heartbeat_ms;    // top of every pass of the polling task
+extern volatile uint32_t art_heartbeat_ms;     // top of every pass of the album art task
+extern volatile uint32_t last_topology_ok_ms;  // applySpeakerTopology refreshed the room list
+extern volatile unsigned long last_https_end_ms;
+extern volatile unsigned long last_queue_fetch_time;
+extern volatile bool          art_download_in_progress;
+// The clock photo's own suppression flag. Separate from art_download_in_progress
+// because the two tasks overlap at screensaver exit and were clobbering each
+// other's flag; the art task's protocol is deliberately unbalanced (abort paths
+// leave it set) so a shared flag or a refcount cannot express both.
+extern volatile bool          clock_photo_in_progress;
+extern volatile bool          art_dma_recovery_requested;  // Set by art task; mainAppTask handles WiFi stop+reconnect/restart
+extern volatile unsigned long last_art_download_end_ms;
+extern volatile unsigned long last_track_change_ms;
+extern volatile unsigned long last_transient_500_ms;
+
+// On-demand queue window fetch
+extern volatile bool queue_fetch_requested;
+extern volatile int  queue_fetch_start_index;
+
+// UI state
+extern String ui_title, ui_artist, ui_repeat;
+extern int ui_vol;
+extern bool ui_playing, ui_shuffle, ui_muted;
+extern bool dragging_vol, dragging_prog;
+
+// Set to force updateUI() to re-push every value to the widgets on its next pass,
+// bypassing the "only write when changed" caches. Needed after the player screen
+// is rebuilt (theme switch): the new widgets start blank while the caches still
+// hold the playing track, so nothing would be redrawn until the song changed.
+// Covers the caches that live as function-local statics and can't be reset directly.
+extern volatile bool ui_force_refresh;
+
+// WiFi state
+extern String selectedSSID;
+extern int kb_mode;
+extern String wifiNetworks[20];
+extern int wifiNetworkCount;
+
+// Browse state
+extern String current_browse_id;
+extern String current_browse_title;
+
+// Groups state
+extern int selected_group_coordinator;
+
+// OTA update state
+extern lv_obj_t *lbl_ota_status;
+extern lv_obj_t *lbl_ota_progress;
+extern lv_obj_t *lbl_current_version;
+extern lv_obj_t *lbl_latest_version;
+extern lv_obj_t *btn_check_update;
+extern lv_obj_t *btn_install_update;
+extern lv_obj_t *bar_ota_progress;
+extern lv_obj_t *dd_ota_channel;
+extern String latest_version;
+extern String download_url;
+extern int ota_channel;  // 0=Stable, 1=Nightly
+extern volatile bool ota_in_progress;  // Flag to skip non-essential tasks during OTA
+extern SemaphoreHandle_t ota_progress_mutex;  // Protects OTA progress updates and state
+
+// ============================================================================
+// Function Declarations - Screen Creation
+// ============================================================================
+void createMainScreen();
+void createDevicesScreen();
+void createQueueScreen();
+void createSettingsScreen();
+void createDisplaySettingsScreen();
+void createWiFiScreen();
+void createOTAScreen();
+void createSourcesScreen();
+void createBrowseScreen();
+void createGroupsScreen();
+void createGeneralScreen();
+void createClockScreen();
+void createClockSettingsScreen();
+
+// ============================================================================
+// Function Declarations - UI Refresh
+// ============================================================================
+void refreshDeviceList();
+void refreshQueueList();
+void refreshGroupsList();
+
+// Starts the timer that advances the progress bar, the two time clocks and the
+// lyric line between Sonos polls (include/position_estimate.h). Call once, after
+// the player exists; it is idempotent and survives a theme rebuild, since it
+// drives the widget globals rather than any one theme's widgets.
+void playbackPositionInit(void);
+
+// ============================================================================
+// Function Declarations - Event Handlers
+// ============================================================================
+void ev_play(lv_event_t *e);
+void ev_album_tap(lv_event_t *e);       // album art tapped while playing: open Favorites
+void ev_lyrics_toggle(lv_event_t *e);   // "Lyrics on/off" button under the artwork
+void ev_prev(lv_event_t *e);
+void ev_next(lv_event_t *e);
+void ev_shuffle(lv_event_t *e);
+void ev_repeat(lv_event_t *e);
+void ev_progress(lv_event_t *e);
+void ev_vol_slider(lv_event_t *e);
+void ev_mute(lv_event_t *e);
+void ev_devices(lv_event_t *e);
+void ev_queue(lv_event_t *e);
+void ev_settings(lv_event_t *e);
+void ev_display_settings(lv_event_t *e);
+void ev_back_main(lv_event_t *e);
+void ev_back_settings(lv_event_t *e);
+void ev_groups(lv_event_t *e);
+void ev_discover(lv_event_t *e);
+void ev_queue_item(lv_event_t *e);
+void ev_wifi_scan(lv_event_t *e);
+void ev_wifi_connect(lv_event_t *e);
+void ev_check_update(lv_event_t *e);
+void ev_install_update(lv_event_t *e);
+void ev_ota_settings(lv_event_t *e);
+
+// Runs work(arg) on a one-shot internal-stack task, then done(arg) on the LVGL task
+// (done may be NULL). work must not call lv_*. False: nothing was started.
+bool uiOffloadStart(const char* name, uint32_t stack, void (*work)(void*), void (*done)(void*), void* arg);
+// Amber player Wi-Fi badge (src/screens/ui_wifi_badge.cpp). Create once per player build;
+// wifiBadgeDeleted() runs when that screen is deleted and clears the timer and statics.
+lv_obj_t* wifiBadgeCreate(lv_obj_t* parent);
+void wifiBadgeDeleted(void);
+// Amber player volume ring (src/screens/ui_volume_ring.cpp). x_right / y_top are the ring's
+// right edge and top in panel pixels (already scaled). Everything it owns is deleted with
+// the returned object, which lives as long as `parent`'s screen.
+lv_obj_t* volumeRingCreate(lv_obj_t* parent, int x_right, int y_top);
+// Speaker scan (plus group refresh when with_groups) on its own task; done(count)
+// runs on the LVGL task. False if a scan is already running or the task failed.
+bool speakerScanBusy();
+bool speakerScanStart(bool with_groups, void (*done)(int count));
+// True while a Groups > Add/Remove task runs; the scan buttons refuse meanwhile.
+bool groupEditBusy();
+
+// ============================================================================
+// Function Declarations - Utilities
+// ============================================================================
+void setBackgroundColor(uint32_t hex_color);
+void runPanelWizard();   // 7": confirm-or-advance panel selection (no-op on 4")
+void setBrightness(int level);
+void resetScreenTimeout();
+
+// ── Update notice (src/screens/ui_update_toast.cpp) ──────────────────────────
+// Shows a tappable pill at the top of whatever is on screen. No-ops if this
+// version was already announced, so a daily check that keeps finding the same
+// release does not nag. Lives on lv_layer_top(), so it survives screen changes
+// and theme rebuilds.
+void updateToastShow(const char* version);
+void updateToastHide(void);
+
+// Set by the background update check; read by the toast scheduler.
+extern volatile bool ota_update_available;
+
+// One-shot: suppresses the Updates screen's on-load reset for the next load.
+// Set only by the toast, which arrives at that screen carrying a result the
+// reset would immediately throw away. See ui_ota_screen.cpp.
+extern bool ota_skip_load_reset;
+
+// Periodic "is there a newer release" check. Call once per mainAppTask
+// iteration; a cheap no-op until its interval is due.
+void otaBackgroundCheckTick();
+void checkAutoDim();
+void requestAlbumArt(const String &url);
+bool isAlbumArtPending();   // H-4: thread-safe `pending_art_url != last_art_url` (takes art_mutex)
+void clearAlbumArtCache();  // Invalidate LRU cache on track change
+void updateUI();
+void processUpdates();
+void triggerPendingOTA();  // Called from setup() if NVS_KEY_OTA_PENDING was saved before reboot — runs OTA at boot before background tasks start (full DMA headroom)
+String urlEncode(const char *url);
+// (cleanupBrowseData removed — browse rows now free their ItemData via LV_EVENT_DELETE)
+lv_obj_t *createSettingsSidebar(lv_obj_t *screen, int activeIdx);
+
+// HTML entity decoding helper (inline to avoid code duplication)
+inline String decodeHTMLEntities(const String& str) {
+    String result = str;
+    result.replace("&lt;", "<");
+    result.replace("&gt;", ">");
+    result.replace("&quot;", "\"");
+    result.replace("&#39;", "'");
+    result.replace("&amp;", "&");  // Must be last to avoid double-decoding
+    return result;
+}
+
+// Network tasks — FreeRTOS handles and shutdown signals
+// Art and lyrics stacks live in PSRAM to free internal SRAM for SDIO/WiFi DMA buffers
+extern TaskHandle_t albumArtTaskHandle;
+extern StaticTask_t albumArtTaskTCB;
+extern StackType_t* art_task_stack;
+extern volatile bool art_shutdown_requested;
+extern volatile bool art_abort_download;
+void albumArtTask(void *param);
+void createArtTask();   // PSRAM-stack wrapper — use instead of xTaskCreatePinnedToCore directly
+
+extern TaskHandle_t lyricsTaskHandle;
+extern StaticTask_t lyricsTaskTCB;
+extern StackType_t* lyrics_task_stack;
+extern volatile bool lyrics_shutdown_requested;
+
+extern volatile bool sonos_tasks_shutdown_requested;
+
+// Clock / screensaver
+void checkClockTrigger();
+void exitClockScreen();
+void clockBgTask(void* param);
+
+// Radio mode UI adaptation
+void setRadioMode(bool enable);
+// Clears the latched mode state after themeSet() rebuilds the player widgets.
+// See the comment at the definition; without these a theme change during radio,
+// line-in or TV playback leaves the new player in the wrong mode.
+void radioModeForget(void);
+void updateRadioModeUI();
+
+// Line-in mode UI adaptation
+void setLineInMode(bool enable);
+void lineInModeForget(void);
+void updateLineInUI();
+
+// TV audio mode UI adaptation
+void setTvAudioMode(bool enable);
+void tvAudioModeForget(void);
+void updateTvAudioUI();
+
+#endif // UI_COMMON_H
