@@ -55,7 +55,7 @@ LVGL's software drawing code can be compiled at -O2 with `lvgl_sw_o2 = 1` under
 of internal SRAM, the memory the Wi-Fi link needs for DMA, and the speed gain is
 unmeasured. Measured on the 4" build: +32,360 B internal SRAM and +37,952 B
 firmware for the shipped flag set; +20,968 B and +24,912 B with `-fno-inline`.
-The change was approved in principle assuming no memory cost; the measured cost is why it ships off. Turning it on (one flag) needs a hardware soak that watches free DMA first.
+The change was approved in principle assuming no memory cost; after the measured cost was shown, the owner chose to ship it off. Turning it on (one flag) needs a hardware soak that watches free DMA first.
 
 ## Not verified on hardware
 
