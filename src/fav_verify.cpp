@@ -15,6 +15,7 @@
 #include "action_feedback.h"
 #include "plex_client.h"
 #include "net_supervisor_logic.h"
+#include "transport_ui.h"
 #include "amber.h"
 #include "ui_fonts.h"
 #include "ui_scale.h"
@@ -155,6 +156,13 @@ static int judge(uint32_t now, char* toastText, size_t n) {
         if (s_v.plan() == favv::PLAN_NONE && s_v.reason() == favv::R_OTHER_UNKNOWN) sonos.pause();
         return 2;
     case favv::EV_REVERT:
+        if (transportLinkIsDown()) {
+            // No link: a replay would be sent blind and could not be confirmed. Report instead.
+            s_v.revertBlockedByLink();
+            snprintf(toastText, n, "Speaker not responding");
+            Serial.println("[FAV] verify: link down, previous source not restored");
+            return 2;
+        }
         snprintf(toastText, n, "Could not start %s, restoring previous", s_name);
         Serial.printf("[FAV] verify: not started (reason %d), restoring previous\n", (int)s_v.reason());
         startRevert();
@@ -244,6 +252,7 @@ bool favVerifyStart(lv_obj_t* anchor, const npm::Tile& tapped, const char* title
     syncGen();
     return true;
 }
+bool favVerifyVerifying() { return s_v.verifying(); }
 void favVerifyCancel() {
     if (s_v.phase() == favv::IDLE) return;
     s_v.cancel();

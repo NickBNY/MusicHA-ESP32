@@ -45,6 +45,7 @@
 #include "favorites.h"         // favourites feed the recents grid
 #include "recents.h"           // recents ring, shown in the grid
 #include "action_feedback.h"   // START feedback on a tapped tile
+#include "transport_ui.h"
 #include "now_playing.h"       // which tile is playing
 #include "fav_verify.h"        // verify a tapped favourite, restore the previous
 #include "ui_sonos_adapter.h"  // group member count for the header badge
@@ -474,6 +475,9 @@ static void eqRun(void) {
         lv_anim_start(&a);
     }
 }
+// Highlight of a tile that was playing when the speaker link went down: the speaker's state
+// is unknown, so the glow and the equaliser go away and only a dim accent border stays.
+static const uint8_t AP_HL_DIM = 3;
 static void tileApply(ApTile& t, uint8_t mode) {
     if (!t.card) return;
     const char* glyph = t.type == 'S' ? AMB_IC_RADIO : t.type == 'A' ? AMB_IC_MUSIC : AMB_IC_STAR;
@@ -485,6 +489,14 @@ static void tileApply(ApTile& t, uint8_t mode) {
         lv_obj_set_style_shadow_color(t.card, AMB_ACCENT, 0);
         lv_obj_set_style_shadow_opa(t.card, LV_OPA_30, 0);
         lv_obj_add_flag(t.icon, LV_OBJ_FLAG_HIDDEN);          // the equaliser sits in its place
+    } else if (mode == AP_HL_DIM) {
+        lv_obj_set_style_border_width(t.card, 2, 0);
+        lv_obj_set_style_border_color(t.card, AMB_ACCENT_DIM, 0);
+        lv_obj_set_style_bg_color(t.card, AMB_CARD, 0);
+        lv_obj_set_style_shadow_width(t.card, 0, 0);
+        lv_obj_remove_flag(t.icon, LV_OBJ_FLAG_HIDDEN);
+        ui_text::setTextIfChanged(t.icon, glyph);
+        lv_obj_set_style_text_color(t.icon, AMB_TEXT3, 0);
     } else if (mode == npm::PAUSED) {
         lv_obj_set_style_border_width(t.card, 2, 0);
         lv_obj_set_style_border_color(t.card, AMB_ACCENT_DIM, 0);
@@ -508,12 +520,14 @@ static void tileApply(ApTile& t, uint8_t mode) {
 // snapshot is copied from updateUI(), nothing here locks or touches the network.
 static void gridHighlight(void) {
     if (!ap_tile[0].card || ap_grid_slots <= 0) return;
-    const npm::Out o = ap_tracker.update(millis(), nowPlayingLive(), ap_nt, RC_MAX_TILES, nowPlayingStarted());
+    npm::Out o = ap_tracker.update(millis(), nowPlayingLive(), ap_nt, RC_MAX_TILES, nowPlayingStarted());
     // While the START indicator owns a card's styles it is left alone; it is repainted once the
     // indicator is gone (its restore step would otherwise undo the glow).
     const bool busy = feedbackActive();
     if (busy) { ap_hl_was_busy = true; return; }
     if (ap_hl_was_busy) { ap_hl_was_busy = false; ap_hl_dirty = true; }
+    // Link down: a tile must not claim to be playing. Same tile, dimmed, until the link is back.
+    if (o.mode == npm::PLAYING && transportLinkIsDown()) o.mode = (npm::Mode)AP_HL_DIM;
     if (o != ap_hl_out || ap_hl_dirty) {
         int hi = -1;
         if (o.mode != npm::OFF) {
@@ -541,6 +555,7 @@ static void tileTapCb(lv_event_t* e) {
     lv_obj_t* card = (lv_obj_t*)lv_event_get_target(e);
     const int i = (int)(intptr_t)lv_obj_get_user_data(card);
     if (i < 0 || i >= RC_MAX_TILES) return;
+    if (!transportLinkGate()) return;   // a tile start cannot work, and must not queue
     const ApTile& t = ap_tile[i];
     // What plays now is captured before the play task can change it.
     favVerifyCapture(ap_tracker.out().mode, ap_tracker.out().key);
@@ -1118,7 +1133,12 @@ void buildAmberPlayer() {
     lv_obj_set_style_text_font(ico_play, &font_icon_40, 0);
     lv_obj_set_style_text_color(ico_play, AMB_ON_ACCENT, 0);
     lv_obj_center(ico_play);
-
+    // Grey together when the speaker cannot be reached (src/transport_ui.cpp).
+    transportUiRegister(btn_play);
+    transportUiRegister(btn_prev);
+    transportUiRegister(btn_next);
+    transportUiRegister(btn_shuffle);
+    transportUiRegister(btn_repeat);
     // ── Top clock: time, date, weather over the artwork ─────────────────────
     // Created after the transport so it draws over the art. Not clickable: a tap
     // falls through to img_album (ev_album_tap), because lv_obj_hit_test() skips
@@ -1315,6 +1335,7 @@ void buildAmberPlayer() {
             lv_obj_set_scrollable(c, false);
             lv_obj_set_user_data(c, (void*)(intptr_t)i);
             lv_obj_add_event_cb(c, tileTapCb, LV_EVENT_CLICKED, NULL);
+            transportUiRegister(c);
 
             t.title = lv_label_create(c);
             lv_obj_set_pos(t.title, pad_x, pad_t);

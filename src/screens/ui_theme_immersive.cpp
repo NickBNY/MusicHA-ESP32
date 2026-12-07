@@ -661,6 +661,11 @@ void buildImmersivePlayer() {
     btn_repeat  = roundBtn(bar, MDI_REPEAT,  &lv_font_mdi_32, 0, 0, 44, ev_repeat,  false);
     park(btn_shuffle);
     park(btn_repeat);
+    transportUiRegister(btn_play);
+    transportUiRegister(btn_prev);
+    transportUiRegister(btn_next);
+    transportUiRegister(btn_shuffle);
+    transportUiRegister(btn_repeat);
 
     lbl_album = lv_label_create(panel_right);
     lv_label_set_text(lbl_album, "");

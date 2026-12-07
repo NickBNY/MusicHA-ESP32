@@ -20,6 +20,8 @@ void favVerifyCapture(npm::Mode prevMode, uint32_t prevKey);
 bool favVerifyStart(lv_obj_t* anchor, const npm::Tile& tapped, const char* title);
 // A newer user action. Drops the verification and any revert that has not started.
 void favVerifyCancel();
+// True while a tapped favourite is still being verified (the 20 s window is open).
+bool favVerifyVerifying();
 // From lastSourceSave(): another source started by this panel cancels a verification.
 void favVerifyNoteSource(uint32_t keyU, uint32_t keyT);
 // Any task: the play call of the tapped favourite returned an error.

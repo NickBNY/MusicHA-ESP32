@@ -15,7 +15,9 @@
  * last source) is confirmed by playing with a key that differs from the one
  * captured at the press; when the tile was already the current source
  * (alreadyCurrent) the key cannot change, so playing for 500 ms, or playing
- * after a not-playing sighting, is the confirmation.
+ * after a not-playing sighting, is the confirmation. A refused command
+ * (Observation::rejected) fails at once instead of waiting out the timeout, but
+ * only when the observed state does not already match.
  *
  * VERIFY mode (beginVerify): a START that the caller judges. The machine does not
  * confirm or time out on its own; it stays in WAITING (the progress indicator stays
@@ -39,6 +41,7 @@ static const uint32_t VERIFY_SLACK_MS    = 3000;     // safety net past the veri
 struct Observation {
     bool     playing;
     uint32_t key;
+    bool     rejected = false;   // the speaker refused or never answered the command SOAP
 };
 inline uint32_t fnv1a(const char* s) {
     uint32_t h = 2166136261u;
@@ -131,7 +134,10 @@ struct Machine {
             else if (elapsed(now, t_begin) >= verifyMs + VERIFY_SLACK_MS) enter(FAILED, now);
             return ph;
         }
+        // A match always wins: pausing an already-paused speaker answers 500 but the
+        // state is what the user wanted. Only without a match does a refusal fail now.
         if (matches(now, o)) enter(CONFIRMED, now);
+        else if (o.rejected) enter(FAILED, now);
         else if (elapsed(now, t_begin) >= timeoutMs()) enter(FAILED, now);
         return ph;
     }

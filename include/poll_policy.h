@@ -38,10 +38,16 @@ inline uint32_t intervalMs(const Inputs& in) { return backoff(in) ? IDLE_MS : BA
 // state) does not need to run every cycle. It runs every PLAYING_EVERY_N_CYCLES-th
 // cycle, and at once when anything the user or controller did since the last read
 // could have changed the state. Not playing (paused, stopped, unknown): every cycle,
-// as before. Effect to expect: a pause or stop made from another app can show up
-// about 3 cycles (roughly 3 s) later than before.
-constexpr uint32_t PLAYING_EVERY_N_CYCLES = 3;   // cycles per GetTransportInfo while playing
-constexpr uint32_t PLAYING_MAX_GAP_MS = 4000;    // upper bound between reads while playing
+// as before. While the panel is idle (dimmed or clock screen) a pause or stop made
+// from another app can show up about 3 cycles (roughly 4 s) later. While the screen
+// is on, the play/pause button has to follow the speaker within about 3 s, so the
+// screen-on cadence is tighter (_ACTIVE) and a stalled position brings a read
+// forward at once.
+constexpr uint32_t PLAYING_EVERY_N_CYCLES = 3;   // idle panel: cycles per GetTransportInfo while playing
+constexpr uint32_t PLAYING_MAX_GAP_MS = 4000;    // idle panel: upper bound between reads while playing
+constexpr uint32_t PLAYING_EVERY_N_CYCLES_ACTIVE = 2;   // screen on
+constexpr uint32_t PLAYING_MAX_GAP_ACTIVE_MS = 2000;    // screen on
+constexpr uint32_t STALL_MIN_GAP_MS = 1000;      // a stalled position triggers a read only this long after the last
 struct TransportInputs {
     bool playing;               // selected speaker reports PLAYING
     bool stateChanged;          // controller saw isPlaying differ from the last poll cycle
@@ -50,6 +56,8 @@ struct TransportInputs {
     uint32_t lastTransportMs;   // millis() of the last successful read; 0 = none yet
     uint32_t lastActivityMs;    // last command or wake (pollNudge); 0 = none
     uint32_t lastTrackChangeMs; // last track change; 0 = none
+    bool panelIdle;             // screen dimmed or clock screensaver up
+    bool positionStalled;       // duration known, position unchanged between two reads
 };
 // True when ev (0 = never) happened at or after ref. Wrap-safe signed difference.
 inline bool eventSince(uint32_t ev, uint32_t ref) {
@@ -61,7 +69,15 @@ inline bool transportDue(const TransportInputs& in) {
     if (in.lastTransportMs == 0) return true;
     if (eventSince(in.lastActivityMs, in.lastTransportMs)) return true;     // command or wake
     if (eventSince(in.lastTrackChangeMs, in.lastTransportMs)) return true;  // track change
-    if (in.cyclesSinceRead >= PLAYING_EVERY_N_CYCLES) return true;
-    return (uint32_t)(in.nowMs - in.lastTransportMs) >= PLAYING_MAX_GAP_MS;
+    const uint32_t since = (uint32_t)(in.nowMs - in.lastTransportMs);
+    if (in.panelIdle) {
+        if (in.cyclesSinceRead >= PLAYING_EVERY_N_CYCLES) return true;
+        return since >= PLAYING_MAX_GAP_MS;
+    }
+    // Screen on: the position stopped moving (an external pause or a buffer freeze),
+    // so ask the speaker now, but not more often than once per STALL_MIN_GAP_MS.
+    if (in.positionStalled && since >= STALL_MIN_GAP_MS) return true;
+    if (in.cyclesSinceRead >= PLAYING_EVERY_N_CYCLES_ACTIVE) return true;
+    return since >= PLAYING_MAX_GAP_ACTIVE_MS;
 }
 }  // namespace poll_policy

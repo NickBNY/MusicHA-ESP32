@@ -152,6 +152,7 @@ static void playbackPositionReset(void) { s_pos.reset(); }
 // speaker's own transport state, so the icon only changes once the speaker
 // really is playing (or paused), never on a hope.
 void ev_play(lv_event_t* e) {
+    if (!transportLinkGate()) return;   // no link: refuse with a hint, start no feedback
     SonosDevice* d = sonos.getCurrentDevice();
     if (!d) return;
 
@@ -215,21 +216,25 @@ void ev_album_tap(lv_event_t* e) {
 }
 
 void ev_prev(lv_event_t* e) {
+    if (!transportLinkGate()) return;
     favVerifyCancel();   // a newer user action wins over a pending favourite check
     sonos.previous();
 }
 
 void ev_next(lv_event_t* e) {
+    if (!transportLinkGate()) return;
     favVerifyCancel();
     sonos.next();
 }
 
 void ev_shuffle(lv_event_t* e) {
+    if (!transportLinkGate()) return;
     SonosDevice* d = sonos.getCurrentDevice();
     if (d) sonos.setShuffle(!d->shuffleMode);
 }
 
 void ev_repeat(lv_event_t* e) {
+    if (!transportLinkGate()) return;
     SonosDevice* d = sonos.getCurrentDevice();
     if (!d) return;
     // repeatMode is a String the polling task reassigns under deviceMutex
@@ -2366,30 +2371,11 @@ static bool updateConnectionState(SonosDevice* d) {
             if (panel_art)   lv_obj_set_style_bg_color(panel_art,   COL_BG, 0);
             if (panel_right) lv_obj_set_style_bg_color(panel_right, COL_BG, 0);
 
-            // PLAY, not pause. This is the "nothing is playing" path — it clears
-            // the title to "Not Playing" and then drew a pause glyph, offering to
-            // pause silence.
-            //
-            // The font IS set, and the second half of the old comment here —
-            // "the font is the builder's business too" — was wrong. It reads as a
-            // deliberate decision, and it is why the same line was later deleted
-            // from updateUI(), which produced a visibly low play glyph. Writing an
-            // MDI codepoint into a label whose font is the theme's icon face means
-            // the glyph comes from the fallback while the baseline comes from the
-            // primary: font_icon_40 wraps lv_font_amber_40 at line_height 42 versus
-            // the MDI font's 36, so the glyph drops six pixels. See the fuller note
-            // at the updateUI() play/pause site.
-            lv_obj_t* lbl = lv_obj_get_child(btn_play, 0);
-            lv_label_set_text(lbl, MDI_PLAY);
-            lv_obj_set_style_text_font(lbl, &lv_font_mdi_40, 0);
-            lv_obj_center(lbl);
-            // Keep the cached play state in step with the glyph. updateUI() is the
-            // only other writer and it returns before reaching it while
-            // disconnected, so a stale true here would block checkClockTrigger()
-            // in every mode and, on reconnect while still playing, leave the
-            // play glyph showing instead of pause.
+            // The play/pause glyph is NOT touched here. It follows the speaker's last
+            // known transport state (transportUiTick), dimmed while the link is down, so a
+            // disconnect no longer fabricates a "play" glyph. ui_playing is cleared so
+            // checkClockTrigger() is not blocked by a stale true while disconnected.
             ui_playing = false;
-
             ui_title = "";
             ui_artist = "";
             was_connected = false;
@@ -2957,6 +2943,9 @@ static void refreshPlaybackPosition(SonosDevice* d) {
 // Neither is a reason for the music to appear to stop.
 static void playbackPositionTickCb(lv_timer_t*) {
     if (lv_screen_active() != scr_main) return;   // player not on screen
+    // A link going down produces no poll event, so the grey-out needs a time-driven
+    // path. This timer is already paused while dimmed; the call is a no-op within 400 ms.
+    transportUiTick();
     SonosDevice* d = sonos.getCurrentDevice();
     if (!d || !d->connected) return;
     refreshPlaybackPosition(d);
@@ -3101,34 +3090,11 @@ void updateUI() {
     refreshPlaybackPosition(d);
     updateLyricsStatus();  // Update status indicator from main thread
 
-    // Play/Pause button
-    if (d->isPlaying != ui_playing) {
-        lv_obj_t* lbl = lv_obj_get_child(btn_play, 0);
-        lv_label_set_text(lbl, d->isPlaying ? MDI_PAUSE : MDI_PLAY);
-        // The font MUST be set here, because the text above is an MDI codepoint.
-        //
-        // This line was removed once on the theory that "the font is the builder's
-        // business" — which is true for the repeat button, whose text stays in the
-        // theme's own icon set. It is NOT true here. Amber's builder puts
-        // AMB_IC_PAUSE (U+E00A) in font_icon_40, but this function overwrites the
-        // text with MDI_PAUSE (U+F03E4), a codepoint that font does not contain.
-        // It then resolves through the fallback chain to lv_font_mdi_40.
-        //
-        // LVGL positions a glyph using the LABEL's font metrics but the FALLBACK's
-        // glyph box. font_icon_40 wraps lv_font_amber_40: line_height 42, base_line
-        // 2, so the baseline lands 40px down. The MDI glyph was drawn for
-        // line_height 36, baseline 34. Six pixels of drop — the play icon visibly
-        // sits low in its circle. Setting the font makes the metrics match the
-        // glyph again.
-        //
-        // The real fix is for the theme to expose its own play/pause codepoints so
-        // this function never writes a foreign one. Until then, this line stays.
-        lv_obj_set_style_text_font(lbl, &lv_font_mdi_40, 0);
-        lv_obj_center(lbl);  // MDI icons are optically centered — no offset needed
-
-        ui_playing = d->isPlaying;
-    }
-
+    // Play/Pause button: the glyph, pending tint and link-down style all come from the
+    // speaker's own reported state (src/transport_ui.cpp). ui_playing keeps the clock
+    // logic's cached copy of isPlaying.
+    transportUiTick();
+    ui_playing = d->isPlaying;
     // Volume slider update
     if (!dragging_vol && d->volume != ui_vol && slider_vol) {
         lv_slider_set_value(slider_vol, d->volume, LV_ANIM_ON);

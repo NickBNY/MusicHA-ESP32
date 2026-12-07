@@ -360,6 +360,7 @@ void buildClassicPlayer() {
     lv_obj_set_style_transition(btn_play, &trans_btn, 0);
 
     lv_obj_add_event_cb(btn_play, ev_play, LV_EVENT_CLICKED, NULL);
+    transportUiRegister(btn_play);
     lv_obj_t* ico_play = lv_label_create(btn_play);
     lv_label_set_text(ico_play, MDI_PAUSE);
     lv_obj_set_style_text_font(ico_play, &lv_font_mdi_40, 0);
@@ -437,6 +438,10 @@ void buildClassicPlayer() {
     lv_obj_set_style_text_font(ico_rpt, &lv_font_mdi_32, 0);
     lv_obj_set_style_text_color(ico_rpt, COL_TEXT2, 0);
     lv_obj_center(ico_rpt);
+    transportUiRegister(btn_prev);
+    transportUiRegister(btn_next);
+    transportUiRegister(btn_shuffle);
+    transportUiRegister(btn_repeat);
 
     // ===== VOLUME SLIDER =====
     int vol_y = 360;

@@ -53,8 +53,8 @@ void test_interval_values(void) {
 }
 // ── transportDue ─────────────────────────────────────────────────────────────
 static TransportInputs steady() {
-    // Playing, last read 500 ms ago, 1 cycle since, no recent events.
-    return TransportInputs{true, false, 100500, 1, 100000, 50000, 60000};
+    // Playing, idle panel, last read 500 ms ago, 1 cycle since, no recent events.
+    return TransportInputs{true, false, 100500, 1, 100000, 50000, 60000, true, false};
 }
 void test_transport_paused_and_stopped_every_cycle(void) {
     TransportInputs in = steady();
@@ -114,7 +114,7 @@ void test_transport_state_change_forces_read(void) {
 }
 void test_transport_wrap_safe(void) {
     // Last read 1 s before the wrap, now 1 s after it: 2 s elapsed, 1 cycle.
-    TransportInputs in{true, false, 999, 1, 0xFFFFFFFFu - 999u, 0, 0};
+    TransportInputs in{true, false, 999, 1, 0xFFFFFFFFu - 999u, 0, 0, true, false};
     TEST_ASSERT_FALSE(transportDue(in));
     // 4 s elapsed across the wrap: time cap fires.
     in.nowMs = 3000;
@@ -130,6 +130,52 @@ void test_transport_wrap_safe(void) {
 void test_transport_constants(void) {
     TEST_ASSERT_EQUAL_UINT32(3, PLAYING_EVERY_N_CYCLES);
     TEST_ASSERT_EQUAL_UINT32(4000, PLAYING_MAX_GAP_MS);
+    TEST_ASSERT_EQUAL_UINT32(2, PLAYING_EVERY_N_CYCLES_ACTIVE);
+    TEST_ASSERT_EQUAL_UINT32(2000, PLAYING_MAX_GAP_ACTIVE_MS);
+    TEST_ASSERT_EQUAL_UINT32(1000, STALL_MIN_GAP_MS);
+}
+void test_transport_screen_on_second_cycle(void) {
+    TransportInputs in = steady();
+    in.panelIdle = false;
+    in.cyclesSinceRead = 1;
+    TEST_ASSERT_FALSE(transportDue(in));
+    in.cyclesSinceRead = PLAYING_EVERY_N_CYCLES_ACTIVE;
+    TEST_ASSERT_TRUE(transportDue(in));
+}
+void test_transport_screen_on_time_cap(void) {
+    TransportInputs in = steady();
+    in.panelIdle = false;
+    in.nowMs = in.lastTransportMs + PLAYING_MAX_GAP_ACTIVE_MS - 1;
+    TEST_ASSERT_FALSE(transportDue(in));
+    in.nowMs = in.lastTransportMs + PLAYING_MAX_GAP_ACTIVE_MS;
+    TEST_ASSERT_TRUE(transportDue(in));
+}
+void test_transport_idle_panel_unchanged(void) {
+    // Idle panel keeps N=3 and 4 s, and ignores a stalled position.
+    TransportInputs in = steady();
+    in.cyclesSinceRead = 2;
+    in.nowMs = in.lastTransportMs + 3000;
+    in.positionStalled = true;
+    TEST_ASSERT_FALSE(transportDue(in));
+    in.cyclesSinceRead = 3;
+    TEST_ASSERT_TRUE(transportDue(in));
+}
+void test_transport_stall_honours_min_gap(void) {
+    TransportInputs in = steady();
+    in.panelIdle = false;
+    in.positionStalled = true;
+    in.nowMs = in.lastTransportMs + STALL_MIN_GAP_MS - 1;
+    TEST_ASSERT_FALSE(transportDue(in));
+    in.nowMs = in.lastTransportMs + STALL_MIN_GAP_MS;
+    TEST_ASSERT_TRUE(transportDue(in));
+    in.positionStalled = false;
+    TEST_ASSERT_FALSE(transportDue(in));
+}
+void test_transport_screen_on_wrap(void) {
+    TransportInputs in{true, false, 1500, 1, 0xFFFFFFFFu - 499u, 0, 0, false, false};
+    TEST_ASSERT_TRUE(transportDue(in));          // 2000 ms elapsed across the wrap
+    in.nowMs = 1499;
+    TEST_ASSERT_FALSE(transportDue(in));
 }
 int main(int, char**) {
     UNITY_BEGIN();
@@ -151,5 +197,10 @@ int main(int, char**) {
     RUN_TEST(test_transport_state_change_forces_read);
     RUN_TEST(test_transport_wrap_safe);
     RUN_TEST(test_transport_constants);
+    RUN_TEST(test_transport_screen_on_second_cycle);
+    RUN_TEST(test_transport_screen_on_time_cap);
+    RUN_TEST(test_transport_idle_panel_unchanged);
+    RUN_TEST(test_transport_stall_honours_min_gap);
+    RUN_TEST(test_transport_screen_on_wrap);
     return UNITY_END();
 }

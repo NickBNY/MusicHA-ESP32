@@ -328,6 +328,7 @@ void netSupervisorTick() {
     }
 }
 const char* netSupervisorStatus()     { return s_status_text; }
+bool netSupervisorSpeakerSilent()     { return s_last_cause == CS_SPEAKER_SILENT; }
 uint32_t    netSupervisorActions()    { return s_actions; }
 uint32_t    netSupervisorRestarts()   { return windowOpen(s_guard, millis() / 1000u) ? s_guard.count : 0; }
 uint32_t    netSupervisorWifiRestartSecs() { return s_wifi_restart_secs; }

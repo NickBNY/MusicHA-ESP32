@@ -17,6 +17,9 @@ void netSupervisorTick();
 // "Network: OK", "Network: Wi-Fi reconnecting", "Network: Speaker not answering",
 // "Network: Restarted by supervisor", "Network: Restart limit reached".
 const char* netSupervisorStatus();
+// True while the supervisor's latest cause is "speaker not answering". Read-only,
+// a single word, safe from any task.
+bool netSupervisorSpeakerSilent();
 // Repairs run since boot (restarts included).
 uint32_t netSupervisorActions();
 // Restarts this supervisor made inside the current 6 h loop-guard window.

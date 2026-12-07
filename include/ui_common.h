@@ -15,6 +15,7 @@
 #include "sonos_controller.h"
 #include "esp_heap_caps.h"
 #include "ui_scale.h"   // SX()/SY()/SMIN() resolution-relative scaling
+#include "transport_ui.h"   // truthful play/pause glyph and the link-down grey-out
 
 // Default WiFi credentials (empty = force WiFi setup via UI)
 #define DEFAULT_WIFI_SSID ""

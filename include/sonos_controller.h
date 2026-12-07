@@ -11,6 +11,7 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "sonos_volume_logic.h"
+#include "transport_link_logic.h"
 #include "sonos_events.h"
 #include "lazy_array.h"
 
@@ -42,6 +43,7 @@ typedef struct {
     SonosCommand_e type;
     int32_t value;
     int32_t value2;  // Secondary value for group commands (target device index)
+    uint32_t queuedMs;  // millis() | 1 when queued (postCommand); processCommand drops a stale one
 } CommandRequest_t;
 
 // UI update notifications
@@ -82,6 +84,14 @@ struct SonosDevice {
 
     // Playback state
     bool isPlaying;
+    // What the speaker reported at its last GetTransportInfo (transport_link::TransportState).
+    // isPlaying is exactly (transportState == TS_PLAYING); the button reads this so
+    // TRANSITIONING and PAUSED are told apart.
+    volatile uint8_t transportState = 0;
+    // Link health of this speaker as a SOAP target, millis() | 1, 0 = never. Stamped in
+    // sendSOAP (any task), read lock-free by the UI: single 32-bit words.
+    volatile uint32_t lastOkMs   = 0;   // last 200 or 500 answer
+    volatile uint32_t lastFailMs = 0;   // last failed attempt (not a mutex timeout)
     int volume;              // what the UI shows for the selected speaker: the GROUP volume when
                              // it is in a multi-speaker group, its own (room) volume otherwise
     int roomVolume = -1;     // this speaker's own Master volume; -1 until read or set
@@ -249,6 +259,9 @@ private:
     static void networkTaskFunction(void* parameter);
     static void pollingTaskFunction(void* parameter);
     void processCommand(CommandRequest_t* cmd);
+    // The one place commands enter commandQueue. Refuses while the link is down and
+    // stamps queuedMs so a command that waited longer than CMD_STALE_MS is dropped.
+    bool postCommand(CommandRequest_t cmd);
     // ---- Volume pipeline (include/sonos_volume_logic.h) -------------------------
     // volTargets[0..MAX_SONOS_DEVICES-1] hold the per-room target of each speaker;
     // volTargets[MAX_SONOS_DEVICES] is the selected speaker's GROUP target.
@@ -471,6 +484,21 @@ public:
     // task. Call when a command is dequeued or the panel wakes. Task context only
     // (never from an ISR); safe when the polling task does not exist.
     void pollNudge();
+    // ── Link health and transport truth (include/transport_link_logic.h) ─────────
+    // Lock-free snapshot for the UI: word reads of the transport target (the group
+    // coordinator) and of the supervisor. Safe on the LVGL task every few hundred ms.
+    transport_link::LinkInputs linkSnapshot();
+    bool linkDown() { return transport_link::linkDown(linkSnapshot()); }
+    // True when a play/pause SOAP was refused or unanswered after ms (millis()).
+    bool cmdRejectedSince(uint32_t ms) const {
+        return lastCmdRejectMs != 0 && (int32_t)(lastCmdRejectMs - ms) >= 0;
+    }
+    // Empties the command queue and cancels wanted volumes: nothing is replayed when
+    // the speaker comes back. Called on the link-down edge.
+    void dropPendingCommands();
+    volatile uint32_t lastCmdRejectMs = 0;
+    volatile int      transportTargetIdx = -1;   // index of transportTarget(), set by the polling task
+    volatile uint32_t selectedSinceMs = 0;       // millis() | 1 of the last selectDevice()
     volatile uint32_t lastActivityMs = 0;   // millis() | 1 of the last nudge; 0 = none
     
     // Error handling

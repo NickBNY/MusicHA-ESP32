@@ -88,7 +88,7 @@ static void fillBasic(HaSnapshot& s) {
             snprintf(line, sizeof(line), "Idle");
         }
         copyText(s.now_playing, sizeof(s.now_playing), line);
-        s.playing = d->isPlaying;
+        s.playing = d->isPlaying && !sonos.linkDown();   // matches the greyed button
         copyText(s.speaker, sizeof(s.speaker), d->roomName.c_str());
         s.volume = (float)d->volume;
         s.setValid(E_SPEAKER, true);

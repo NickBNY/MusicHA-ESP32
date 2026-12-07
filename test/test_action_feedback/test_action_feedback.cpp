@@ -118,6 +118,23 @@ void test_millis_wrap(void) {
     TEST_ASSERT_EQUAL(WAITING, m.update(t0 + 7999, obs(false)));
     TEST_ASSERT_EQUAL(FAILED, m.update(t0 + 8000, obs(false)));
 }
+void test_reject_before_match_fails_early(void) {
+    Machine m; m.begin(0, PAUSE, 0, false);
+    Observation o = obs(true); o.rejected = true;
+    TEST_ASSERT_EQUAL(PRESSED, m.update(349, o));    // the ripple is never cut short
+    TEST_ASSERT_EQUAL(FAILED, m.update(350, o));     // well before the 8 s timeout
+    TEST_ASSERT_TRUE(m.entered(FAILED));
+}
+void test_match_beats_reject(void) {
+    Machine m; m.begin(0, PAUSE, 0, false);
+    Observation o = obs(false); o.rejected = true;   // already paused: 500, but matches
+    TEST_ASSERT_EQUAL(CONFIRMED, m.update(350, o));
+}
+void test_not_rejected_waits_for_timeout(void) {
+    Machine m; m.begin(0, PLAY, 0, false);
+    toWaiting(m, 0, obs(false));
+    TEST_ASSERT_EQUAL(WAITING, m.update(7999, obs(false)));
+}
 void test_key_of(void) {
     TEST_ASSERT_EQUAL_UINT32(keyOf("a", "b", "c"), keyOf("a", "b", "c"));
     TEST_ASSERT_TRUE(keyOf("a", "b", "") != keyOf("a", "b", "station"));
@@ -141,5 +158,8 @@ int main(int, char**) {
     RUN_TEST(test_expiry_to_idle);
     RUN_TEST(test_millis_wrap);
     RUN_TEST(test_key_of);
+    RUN_TEST(test_reject_before_match_fails_early);
+    RUN_TEST(test_match_beats_reject);
+    RUN_TEST(test_not_rejected_waits_for_timeout);
     return UNITY_END();
 }

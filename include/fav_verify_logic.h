@@ -114,6 +114,15 @@ public:
         ph_ = REVERTING;
         return true;
     }
+    // The revert is due but the speaker link is down: replaying now would be sent blind.
+    // Ends the verification without a revert (the caller reports "Speaker not responding").
+    // False when no revert is due.
+    bool revertBlockedByLink() {
+        if (ph_ != REVERT_DUE || revertTried_) return false;
+        revertTried_ = true;
+        ph_ = FAILED_KEEP;
+        return true;
+    }
     // ok = the previous source was started again.
     void revertDone(bool ok) { if (ph_ == REVERTING) { ph_ = ok ? DONE : FAILED_KEEP; } }
     void reset() { *this = Verifier(); }

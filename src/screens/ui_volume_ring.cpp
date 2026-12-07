@@ -327,6 +327,8 @@ void touchCb(lv_event_t* e) {
     const lv_event_code_t code = lv_event_get_code(e);
     const uint32_t now = nowMs();
     if (code == LV_EVENT_PRESSED) {
+        // No link: the ring sends nothing (the controller refuses too). The hint shows once per press.
+        if (!transportLinkGate()) return;
         float dx, dy;
         if (!fingerAt(dx, dy)) return;
         const float r_out = (float)R.d * 0.5f;

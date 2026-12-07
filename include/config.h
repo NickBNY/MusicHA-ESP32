@@ -381,6 +381,17 @@
 #define POLL_MEDIA_INFO_MODULO  50      // Radio station info every 15s
 #define POLL_BASE_INTERVAL_MS   300     // Base polling interval
 
+// Play/pause truth and "no communication" grey-out (include/transport_link_logic.h).
+// The play button and the other transport controls grey out when the selected
+// speaker (its group coordinator) has not answered for LINK_DOWN_MS and a failed
+// attempt, a Wi-Fi loss or an error streak backs that up. LINK_DOWN_HARD_MS covers
+// a poll that stopped trying. The first answer clears it at once.
+#define LINK_DOWN_MS            8000    // silence before grey, given failure evidence
+#define LINK_DOWN_HARD_MS       20000   // silence before grey with no evidence at all
+#define LINK_ERR_THRESHOLD      3       // consecutive SOAP errors that count as evidence
+#define TRANSITION_PENDING_MS   600     // TRANSITIONING shorter than this is not shown
+#define CMD_STALE_MS            5000    // a queued command older than this is dropped
+
 // Progress bar and lyric timing (include/position_estimate.h).
 //
 // The bar's value range. At 0-100 it could only move once every hundredth of

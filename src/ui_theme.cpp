@@ -258,6 +258,7 @@ void themeSet(uint8_t idx) {
     // dereferences this every tick, so a stale pointer here is a crash.
     btn_lyrics = nullptr;
 
+    transportUiForget();          // the old widgets go; the builder registers the new ones
     themeBuildActive();           // reassigns scr_main + every player widget global
 
     // Forget the source-mode latches BEFORE anything reads them again.

@@ -13,6 +13,7 @@
 #include "net_guard.h"
 #include "poll_policy.h"     // idle back-off decision under host test (test/test_poll_policy)
 #include "ui_idle.h"
+#include "net_supervisor.h"
 #include "telemetry.h"
 #include <HTTPClient.h>
 #include <esp_task_wdt.h>   // waitForQueueToFill() feeds the UI task watchdog
@@ -201,6 +202,8 @@ void SonosController::selectDevice(int index) {
     if (index >= 0 && index < deviceCount) {
         currentDeviceIndex = index;
         devices[index].connected = true;
+        selectedSinceMs = millis() | 1;   // a room not polled yet is not "silent" (link-down reference)
+        transportTargetIdx = index;       // the polling task refines this to the coordinator
         sleepPollNow = true;   // the sleep timer reading was for the old room (issue #173)
         pollNudge();           // the cadence state described the old room: read transport now
         // The group target belonged to the old selection. Drop it and read the new
@@ -390,6 +393,7 @@ String SonosController::sendSOAP(SonosDevice* dev, const char* service, const ch
     if (code == 200) {
         response = netBodyBounded(http, NET_BODY_BUDGET_MS, NET_BODY_STALL_MS, NET_BODY_MAX_BYTES);
         if (dev == getCurrentDevice()) last_soap_ok_ms = millis() | 1;
+        dev->lastOkMs = millis() | 1;
         dev->errorCount = 0;
         dev->connected = true;
     } else if (code == 500) {
@@ -399,6 +403,7 @@ String SonosController::sendSOAP(SonosDevice* dev, const char* service, const ch
         // alongside/after the body → we reach CLOSE_WAIT → passive close → no TIME_WAIT.
         (void)netBodyBounded(http, NET_BODY_BUDGET_MS, NET_BODY_STALL_MS, NET_BODY_MAX_BYTES);
         if (dev == getCurrentDevice()) last_soap_ok_ms = millis() | 1;  // the speaker answered
+        dev->lastOkMs = millis() | 1;
         last_transient_500_ms = millis();  // arm 3s storm gate in art task pre-wait (unthrottled)
         // Throttle logging to avoid spam (only log first 500 in a burst)
         static unsigned long last_500_log = 0;
@@ -412,6 +417,7 @@ String SonosController::sendSOAP(SonosDevice* dev, const char* service, const ch
         }
     } else {
         Serial.printf("[SOAP] HTTP error %d for %s.%s\n", code, service, action);
+        dev->lastFailMs = millis() | 1;   // evidence for the link-down rule (transport_link_logic.h)
         dev->errorCount++;
         // Only disconnect after multiple consecutive errors
         // This handles temporary network issues during source changes
@@ -609,14 +615,53 @@ String SonosController::decodeHTML(String text) {
 // ============================================================================
 // Playback Commands - With debounce
 // ============================================================================
+bool SonosController::postCommand(CommandRequest_t cmd) {
+    if (!commandQueue) return false;
+    // Link down: refuse. A command queued now would be replayed when the speaker
+    // comes back, minutes later (the UI also gates and shows the hint).
+    if (linkDown()) {
+        Serial.printf("[SONOS] Command %d refused: no link\n", (int)cmd.type);
+        return false;
+    }
+    cmd.queuedMs = millis() | 1;
+    return xQueueSend(commandQueue, &cmd, 0) == pdTRUE;
+}
+transport_link::LinkInputs SonosController::linkSnapshot() {
+    transport_link::LinkInputs in{};
+    in.nowMs = millis();
+    in.wifiUp = (WiFi.status() == WL_CONNECTED);
+    in.supervisorSilent = netSupervisorSpeakerSilent();
+    int idx = transportTargetIdx;
+    if (idx < 0 || idx >= deviceCount) idx = currentDeviceIndex;
+    in.speakerSelected = devices && deviceCount > 0 && idx >= 0 && idx < deviceCount;
+    if (in.speakerSelected) {
+        const SonosDevice& d = devices[idx];
+        in.connected       = d.connected;
+        in.errorCount      = d.errorCount;
+        in.lastOkMs        = d.lastOkMs;
+        in.lastFailMs      = d.lastFailMs;
+        in.selectedSinceMs = selectedSinceMs;
+    }
+    return in;
+}
+void SonosController::dropPendingCommands() {
+    if (commandQueue) xQueueReset(commandQueue);
+    // A wanted volume would otherwise be sent when the speaker returns.
+    if (volTargetLocked()) {
+        for (int i = 0; i <= MAX_SONOS_DEVICES; i++) {
+            if (volTargets[i].state == sonos_vol::PENDING) volTargets[i] = sonos_vol::Target();
+        }
+        volTargetUnlock();
+    }
+}
 void SonosController::play() {
     CommandRequest_t cmd = { CMD_PLAY, 0 };
-    xQueueSend(commandQueue, &cmd, 0);
+    postCommand(cmd);
 }
 
 void SonosController::pause() {
     CommandRequest_t cmd = { CMD_PAUSE, 0 };
-    xQueueSend(commandQueue, &cmd, 0);
+    postCommand(cmd);
 }
 
 void SonosController::next() {
@@ -625,7 +670,7 @@ void SonosController::next() {
     lastCommandTime = now;
     
     CommandRequest_t cmd = { CMD_NEXT, 0 };
-    xQueueSend(commandQueue, &cmd, 0);
+    postCommand(cmd);
 }
 
 void SonosController::previous() {
@@ -634,12 +679,12 @@ void SonosController::previous() {
     lastCommandTime = now;
     
     CommandRequest_t cmd = { CMD_PREV, 0 };
-    xQueueSend(commandQueue, &cmd, 0);
+    postCommand(cmd);
 }
 
 void SonosController::seek(int seconds) {
     CommandRequest_t cmd = { CMD_SEEK, seconds };
-    xQueueSend(commandQueue, &cmd, 0);
+    postCommand(cmd);
 }
 
 // ----------------------------------------------------------------------------
@@ -653,6 +698,7 @@ int SonosController::volSelectedTarget() {
     return isInMultiSpeakerGroup(d) ? VOL_GROUP_TARGET : currentDeviceIndex;
 }
 void SonosController::setVolume(int vol) {
+    if (linkDown()) return;   // would be sent when the speaker returns
     vol = constrain(vol, 0, 100);
     SonosDevice* d = getCurrentDevice();
     if (!d) return;
@@ -673,6 +719,7 @@ void SonosController::setVolume(int vol) {
     notifyUI(UPDATE_VOLUME);
 }
 void SonosController::setDeviceVolume(int deviceIndex, int vol) {
+    if (linkDown()) return;
     vol = constrain(vol, 0, 100);
     SonosDevice* dev = getDevice(deviceIndex);
     if (!dev) return;
@@ -787,7 +834,7 @@ void SonosController::applyVolumeEvent(int deviceIdx, int roomVol, int groupVol,
 }
 void SonosController::clearQueue() {
     CommandRequest_t cmd = { CMD_CLEAR_QUEUE, 0, 0 };
-    xQueueSend(commandQueue, &cmd, 0);
+    postCommand(cmd);
 }
 
 void SonosController::setSleepTimer(int seconds) {
@@ -803,7 +850,7 @@ void SonosController::setSleepTimer(int seconds) {
         sleepForIp      = (uint32_t)dev->ip;
     }
     CommandRequest_t cmd = { CMD_SET_SLEEP_TIMER, seconds, 0 };
-    xQueueSend(commandQueue, &cmd, 0);
+    postCommand(cmd);
 }
 
 int SonosController::sleepTimerRemaining() {
@@ -837,12 +884,12 @@ void SonosController::volumeDown(int step) {
 }
 void SonosController::setMute(bool mute) {
     CommandRequest_t cmd = { CMD_SET_MUTE, mute ? 1 : 0 };
-    xQueueSend(commandQueue, &cmd, 0);
+    postCommand(cmd);
 }
 
 void SonosController::setShuffle(bool enable) {
     CommandRequest_t cmd = { CMD_SET_SHUFFLE, enable ? 1 : 0 };
-    xQueueSend(commandQueue, &cmd, 0);
+    postCommand(cmd);
 }
 
 void SonosController::setRepeat(const char* mode) {
@@ -850,13 +897,13 @@ void SonosController::setRepeat(const char* mode) {
     if (strcmp(mode, "ONE") == 0) v = 1;
     else if (strcmp(mode, "ALL") == 0) v = 2;
     CommandRequest_t cmd = { CMD_SET_REPEAT, v };
-    xQueueSend(commandQueue, &cmd, 0);
+    postCommand(cmd);
 }
 
 void SonosController::playQueueItem(int index) {
     // index is 1-based queue position
     CommandRequest_t cmd = { CMD_PLAY_QUEUE_ITEM, index };
-    xQueueSend(commandQueue, &cmd, 0);
+    postCommand(cmd);
 }
 
 void SonosController::requestQueueUpdate() {
@@ -864,7 +911,7 @@ void SonosController::requestQueueUpdate() {
     // Safe to call from UI thread (mainAppTask); updateQueue() must NOT be called directly
     // from the UI thread as it fires a 20KB SOAP response without mutex/cooldown protection.
     CommandRequest_t cmd = { CMD_UPDATE_QUEUE, 0 };
-    xQueueSend(commandQueue, &cmd, 0);
+    postCommand(cmd);
 }
 
 bool SonosController::saveCurrentTrack(const char* playlistName) {
@@ -1885,14 +1932,17 @@ bool SonosController::updateMediaInfo() {
 }
 
 bool SonosController::updatePlaybackState() {
-    String resp = sendSOAP(transportTarget(), "AVTransport", "GetTransportInfo", "<InstanceID>0</InstanceID>");
-    if (resp.length() == 0) return false;
-    
+    // Target and selected device are taken together: the answer belongs to the
+    // coordinator's transport, and is written only if that selection still stands.
+    SonosDevice* target = transportTarget();
     SonosDevice* dev = getCurrentDevice();
-    if (!dev) return false;
-    
+    String resp = sendSOAP(target, "AVTransport", "GetTransportInfo", "<InstanceID>0</InstanceID>");
+    if (resp.length() == 0) return false;
+    if (!dev || dev != getCurrentDevice()) return false;
     if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(50))) {
-        dev->isPlaying = (resp.indexOf("PLAYING") > 0);
+        const transport_link::TransportState st = transport_link::parseTransportState(resp.c_str());
+        dev->transportState = (uint8_t)st;
+        dev->isPlaying = (st == transport_link::TS_PLAYING);
         xSemaphoreGive(deviceMutex);
         notifyUI(UPDATE_PLAYBACK_STATE);
         return true;
@@ -2324,25 +2374,34 @@ void SonosController::processCommand(CommandRequest_t* cmd) {
     SonosDevice* dev = getCurrentDevice();
     if (!dev) return;
 
+    // A command that waited longer than CMD_STALE_MS (a slow job ahead of it, or the
+    // link went down) is not replayed: the user has long moved on.
+    if (cmd->queuedMs != 0 && (uint32_t)(millis() - cmd->queuedMs) > CMD_STALE_MS) {
+        Serial.printf("[SONOS] Dropped stale command %d (%u ms old)\n", (int)cmd->type,
+                      (unsigned)(millis() - cmd->queuedMs));
+        return;
+    }
     // Static buffer to avoid heap allocation for each command
     static char args[256];
 
     switch (cmd->type) {
         case CMD_PLAY:
-            sendSOAP(transportTarget(), "AVTransport", "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>");
-            // isPlaying is left to the poll's GetTransportInfo, so the Play glyph changes only once Sonos reports PLAYING.
+        case CMD_PAUSE: {
+            // isPlaying is left to the poll's GetTransportInfo, so the glyph changes only once
+            // Sonos reports the new state (never an optimistic write). A refused or unanswered
+            // command is stamped so the press feedback fails early, and the nudge makes the
+            // next poll cycle re-read the transport: the glyph re-syncs even when the press was
+            // made on a stale glyph (another controller already paused: Sonos answers 500).
+            int code = 0;
+            if (cmd->type == CMD_PLAY)
+                sendSOAP(transportTarget(), "AVTransport", "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>", &code);
+            else
+                sendSOAP(transportTarget(), "AVTransport", "Pause", "<InstanceID>0</InstanceID>", &code);
+            if (code != 200) lastCmdRejectMs = millis() | 1;
+            pollNudge();
             notifyUI(UPDATE_PLAYBACK_STATE);
             break;
-
-        case CMD_PAUSE:
-            sendSOAP(transportTarget(), "AVTransport", "Pause", "<InstanceID>0</InstanceID>");
-            if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(50))) {
-                dev->isPlaying = false;
-                xSemaphoreGive(deviceMutex);
-            }
-            notifyUI(UPDATE_PLAYBACK_STATE);
-            break;
-
+        }
         case CMD_NEXT:
             // Suppress pollingTask before the SOAP fires: art_download_in_progress=true blocks
             // the early-exit guard. Without this, pollingTask races through during the 200ms
@@ -2454,6 +2513,7 @@ void SonosController::processCommand(CommandRequest_t* cmd) {
             sendSOAP(transportTarget(), "AVTransport", "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>");
             if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(50))) {
                 dev->isPlaying = true;
+                dev->transportState = (uint8_t)transport_link::TS_PLAYING;
                 xSemaphoreGive(deviceMutex);
             }
             vTaskDelay(pdMS_TO_TICKS(200));
@@ -2546,6 +2606,7 @@ void SonosController::pollingTaskFunction(void* param) {
 
     // Track previous URI to detect station changes
     static String previousURI = "";
+    static bool s_stalled = false;   // playback position stopped advancing; see the stall block below
 
     while (1) {
         poll_heartbeat_ms = millis() | 1;   // every pass, including the skip branches
@@ -2561,7 +2622,10 @@ void SonosController::pollingTaskFunction(void* param) {
         // work is also pumped from here instead of waiting to be scheduled there.
         ctrl->volumePump();
         SonosDevice* dev = ctrl->getCurrentDevice();
-
+        {   // the UI reads link health of the transport target (the group coordinator) lock-free
+            SonosDevice* tgt = ctrl->transportTarget();
+            if (tgt && ctrl->devices) ctrl->transportTargetIdx = (int)(tgt - ctrl->devices);
+        }
         // Auto-reconnect when disconnected
         if (dev && !dev->connected) {
             reconnectTick++;
@@ -2733,6 +2797,23 @@ void SonosController::pollingTaskFunction(void* param) {
             } else {
             // Track info every cycle for instant updates when changing sources
             ctrl->updateTrackInfo();
+            // Position stall: the duration is known and a newer reading, at least 700 ms after
+            // the previous one, shows the same second. Playback has stopped (an external pause) or
+            // froze, so GetTransportInfo is brought forward (poll_policy::transportDue).
+            {
+                static int s_prev_rel = -1;
+                static uint32_t s_prev_read = 0;
+                const uint32_t rd = dev->posReadMs;
+                if (rd != 0 && rd != s_prev_read) {
+                    if (s_prev_read == 0 || (uint32_t)(rd - s_prev_read) >= 700) {
+                        s_stalled = dev->isPlaying && dev->durationSeconds > 0 &&
+                                    s_prev_read != 0 && dev->relTimeSeconds == s_prev_rel;
+                        s_prev_rel = dev->relTimeSeconds;
+                        s_prev_read = rd;
+                    }
+                }
+                if (!dev->isPlaying) { s_stalled = false; s_prev_read = 0; }
+            }
             ctrl->volumePump();   // between the two mandatory SOAPs
 
             // ── Post-SOAP-1 guard ─────────────────────────────────────────────────
@@ -2774,10 +2855,13 @@ void SonosController::pollingTaskFunction(void* param) {
                 ti.lastTransportMs   = s_last_transport_ms;
                 ti.lastActivityMs    = ctrl->lastActivityMs;
                 ti.lastTrackChangeMs = (uint32_t)last_track_change_ms;
+                ti.panelIdle         = ui_idle::idle();
+                ti.positionStalled   = s_stalled;
                 if (poll_policy::transportDue(ti)) {
                     if (ctrl->updatePlaybackState()) {
                         s_last_transport_ms = millis() | 1;   // |1: 0 means "none yet"
                         s_cycles_since_read = 0;
+                        s_stalled = false;
                     }
                 }
                 s_prev_playing = dev->isPlaying;
@@ -3404,6 +3488,7 @@ int SonosController::applyGroupTopology(const char* buf, size_t declen) {
     Serial.printf("[GROUP] Topology refreshed: %d group(s) across %d known device(s)%s\n",
                   groups, deviceCount,
                   unmatched ? " - SOME MEMBERS UNMATCHED, see above" : "");
+    pollNudge();   // the next cycle reads transport from the (possibly new) coordinator
     notifyUI(UPDATE_GROUPS);
     return groups;
 }

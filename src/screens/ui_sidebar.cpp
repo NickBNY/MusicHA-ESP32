@@ -84,13 +84,15 @@ static void sbDockWrite(SbDock& d) {
     // reassigning them; a String assignment frees the buffer c_str() just handed
     // to LVGL. Never hold the lock across an LVGL call.
     String track, artist, room;
-    bool playing = false;
+    // The glyph follows the speaker's own transport state; the dock button greys with the link.
+    const TransportView tv = transportUiView();
+    transportUiSetDisabled(lv_obj_get_parent(d.play_icon), tv.linkDown);
     if (dev) {
         if (xSemaphoreTake(sonos.getDeviceMutex(), pdMS_TO_TICKS(30))) {
             track   = dev->currentTrack;
             artist  = dev->currentArtist;
             room    = dev->roomName;
-            playing = dev->isPlaying;
+            
             xSemaphoreGive(sonos.getDeviceMutex());
         } else {
             return;   // polling is mid-write; the next tick is 500ms away
@@ -108,7 +110,7 @@ static void sbDockWrite(SbDock& d) {
         } else {
             setIfChanged(d.meta, artist.c_str());
         }
-        setIfChanged(d.play_icon, playing ? AMB_IC_PAUSE : AMB_IC_PLAY);
+        setIfChanged(d.play_icon, tv.pause ? AMB_IC_PAUSE : AMB_IC_PLAY);
     } else {
         setIfChanged(d.title, "Not Playing");
         setIfChanged(d.meta, room.length() ? room.c_str() : "No speaker selected");
@@ -248,6 +250,7 @@ static void buildDock(lv_obj_t* screen) {
     lv_obj_align(b_next, LV_ALIGN_RIGHT_MID, 0, 0);
 
     lv_obj_t* b_play = dockBtn(dock, AMB_IC_PAUSE, AMB_ACCENT, ev_play);
+    transportUiStyleOnly(b_play);
     lv_obj_align(b_play, LV_ALIGN_RIGHT_MID, -SX(46), 0);
 
     const int text_w = 800 - 32 - 40 - 14 - 92 - 14;   // dock minus tile and controls
