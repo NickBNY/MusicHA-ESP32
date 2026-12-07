@@ -1,4 +1,4 @@
-# Flashing MusicHA v2.5.0
+# Flashing MusicHA v2.5.1
 All file names are relative to the directory containing this file. Replace `<PORT>` with your serial port
 (for example `/dev/ttyACM0`, `/dev/cu.usbmodem...` or `COM5`). Requires `esptool` 4.8 or newer.
 ## 1. Verify the files
@@ -12,16 +12,16 @@ Do not cross these. A chip at revision v3.x must never receive the pre-rev3 imag
 receive the r3 image. The image header does not stop a wrong flash. A mismatched image will not run correctly; this
 release adds a boot check that shows "Wrong firmware for this chip", but do not rely on it.
 ### Chip revision v1.3
-A v1.3 chip uses the pre-rev3 files: `firmware-4inch.bin` and `factory-esp32_4inch-v2.5.0.bin` on the 4" board,
-`firmware-7inch.bin` and `factory-esp32_7inch-v2.5.0.bin` on the 7" board. There is no separate v1.3 file. The build
+A v1.3 chip uses the pre-rev3 files: `firmware-4inch.bin` and `factory-esp32_4inch-v2.5.1.bin` on the 4" board,
+`firmware-7inch.bin` and `factory-esp32_7inch-v2.5.1.bin` on the 7" board. There is no separate v1.3 file. The build
 environment `esp32_4inch_v13` is the named build target for v1.3 hardware; it matches `esp32_4inch` (same libraries, 360 MHz
 CPU) and is published under the name `firmware-4inch.bin`. Do not use the `_r3` files on v1.3.
 ## 3. Flash the factory image over USB-C
 The board has two USB-C ports. Only one is wired to the chip's serial/USB interface. If `<PORT>` does not appear,
 move the cable to the other port.
 Example for the 4" pre-rev3 board (including v1.3):
-    esptool --chip esp32p4 --port <PORT> --baud 460800 write_flash 0x0 factory-esp32_4inch-v2.5.0.bin
-Use `factory-esp32_4inch_r3-v2.5.0.bin` or `factory-esp32_7inch-v2.5.0.bin` for the other boards.
+    esptool --chip esp32p4 --port <PORT> --baud 460800 write_flash 0x0 factory-esp32_4inch-v2.5.1.bin
+Use `factory-esp32_4inch_r3-v2.5.1.bin` or `factory-esp32_7inch-v2.5.1.bin` for the other boards.
 If the board does not enter download mode, hold BOOT while pressing RESET, then retry.
 The factory image holds the bootloader (`0x2000`), partition table (`0x8000`), otadata (`0xe000`) and the
 application (`0x10000`). Writing at `0x0` does not erase the NVS partition unless you run `erase_flash` first.
@@ -37,7 +37,7 @@ Use the matching `firmware-*.bin`. Either:
   The 16 MB partition table has two 0x640000-byte slots, `ota_0` at `0x10000` and `ota_1` at `0x650000`.
   If the device was running from `ota_1`, the bootloader keeps booting that slot; use the factory image instead in that case.
 ## 5. Before you rely on it
-- Nothing in this release was run on hardware. The images are built only; the host tests (474 cases) passed. Please report what you see.
+- Nothing in this release was run on hardware. The images are built only; the host tests (534 cases) passed. Please report what you see.
 - ESPHome / Home Assistant integration, Debug and UPnP event subscriptions are off by default. ESPHome and Debug are enabled in Settings. UPnP event subscriptions have no Settings switch.
 - With saved Wi-Fi credentials, 180 s without Wi-Fi shows a 10 s countdown and restarts the panel (at most twice in 6 hours).
 ## 6. Go back
