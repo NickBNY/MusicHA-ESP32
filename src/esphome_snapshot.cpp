@@ -1,7 +1,8 @@
 /**
  * Home Assistant: the mainAppTask side. Samples the panel into an HaSnapshot
- * once per second, only while a client is subscribed, and hands it to the HA
- * task (haPublishSnapshot, zero-wait). The HA task never touches `sonos`.
+ * once per second (every 250 ms right after a command from Home Assistant),
+ * only while a client is subscribed, and hands it to the HA task
+ * (haPublishSnapshot, zero-wait). The HA task never touches `sonos`.
  *
  * Also keeps the edge counters (Wi-Fi reconnects, discovery runs, DMA
  * recoveries, art DMA aborts). They count while the feature is enabled, with
@@ -16,6 +17,7 @@
 #include "net_supervisor.h"
 #include "esphome_api.h"
 #include "esphome_entities.h"
+#include "ha_config.h"
 #include "telemetry.h"   // empty unless DEBUG_DMA_TELEMETRY is 1
 #include <esp_core_dump.h>
 #include <esp_heap_caps.h>
@@ -222,10 +224,13 @@ void haSnapshotTick(bool subscribed, bool debug) {
     if (!subscribed) return;
     const uint32_t now = millis();
     if ((int32_t)(now - s_next_sample_ms) < 0) return;
-    s_next_sample_ms = now + 1000;
+    // Faster while a command from Home Assistant is being applied, so its control
+    // snaps to the new value within a push or two.
+    s_next_sample_ms = now + (haFastWindowOpen() ? HA_FAST_PUSH_MS : 1000);
 
     s_snap.clear();
     fillBasic(s_snap);
     if (debug) fillDebug(s_snap);
+    haControlFillSnapshot(s_snap, debug);   // source, connection state, and control fields
     haPublishSnapshot(s_snap);   // busy or task gone: the next second tries again
 }

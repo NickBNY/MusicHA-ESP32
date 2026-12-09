@@ -15,7 +15,9 @@
  *    haSend(): radio gate, sdioPreWait outside the mutex, network_mutex with a
  *    100 ms timeout, then one non-blocking send.
  *  - The feature loses before artwork does: start gate, accept gate, shed rule.
- *  - Read-only. No command message is handled anywhere.
+ *  - Read-only unless "Allow Home Assistant control" is on. Then the session is Noise
+ *    encrypted and validated commands go into a ring that mainAppTask drains
+ *    (src/ha_control.cpp). With control off no command is acted on.
  *  - One Serial.printf per start, stop, accept and close. Nothing periodic.
  */
 
@@ -31,6 +33,7 @@
 #include <lwip/sockets.h>
 #include <esp_heap_caps.h>
 #include <esp_mac.h>
+#include <esp_timer.h>
 
 using namespace esphome;
 
@@ -96,6 +99,13 @@ struct HaBlock {
     HaSnapshot local;       // the task's own copy, read by the session
     uint32_t   shared_ver;
     uint32_t   local_ver;
+    // Control. Ring: producer is this task, consumer is mainAppTask (under s_mtx).
+    ha_ctl::Ring       ring;
+    ha_ctl::OptionList shared_opts[kSelectCount] = {};   // written by mainAppTask under s_mtx
+    ha_ctl::OptionList opts[kSelectCount] = {};          // the task's copy
+    ha_ctl::OptionList sent_opts[kSelectCount] = {};     // frozen when the client was accepted
+    uint32_t           opts_ver_shared = 0;
+    uint32_t           opts_ver_local = 0;
 };
 
 static HaBlock* volatile s_block = nullptr;
@@ -108,6 +118,11 @@ static SemaphoreHandle_t s_mtx = nullptr;
 static int s_lsock = -1;
 static int s_csock = -1;
 static int s_usock = -1;
+
+static inline void wipeBytes(void* p, size_t n) {
+    volatile uint8_t* v = (volatile uint8_t*)p;
+    for (size_t i = 0; i < n; i++) v[i] = 0;
+}
 
 static inline bool dueMs(uint32_t now, uint32_t at) { return (int32_t)(now - at) >= 0; }
 
@@ -122,6 +137,7 @@ static void ensureLoaded() {
     s_loaded  = true;
     s_enabled = wifiPrefs.getBool(NVS_KEY_HA_ON, false);
     s_debug   = wifiPrefs.getBool(NVS_KEY_HA_DEBUG, false);
+    haControlLoad();
     if (s_enabled) {
         haSnapshotEnable(true);
         setState(HS_WAIT_WIFI);
@@ -198,6 +214,62 @@ uint32_t haTaskStackFree() { return (s_task_alive && s_ha_task) ? uxTaskGetStack
 #endif
 uint32_t haShedEvents()   { return s_shed_events; }
 uint32_t haTxDeferrals()  { return s_tx_deferrals; }
+
+// Ring and option lists. The block is only touched under s_mtx.
+bool haRingPush(const ha_ctl::Cmd& c, const char* text, size_t len, ha_ctl::Drop* why) {
+    *why = ha_ctl::DROP_DISABLED;
+    if (!s_mtx || !s_task_alive) return false;
+    if (xSemaphoreTake(s_mtx, 0) != pdTRUE) {
+        *why = ha_ctl::DROP_BUSY;
+        return false;
+    }
+    HaBlock* b = s_block;
+    if (b) *why = b->ring.push(c, text, len);
+    xSemaphoreGive(s_mtx);
+    return b && *why == ha_ctl::DROP_NONE;
+}
+
+bool haRingPop(ha_ctl::Cmd* c, char* text, size_t cap) {
+    if (!s_mtx || !s_task_alive) return false;
+    if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(5)) != pdTRUE) return false;
+    HaBlock* b = s_block;
+    const bool ok = b && b->ring.pop(c, text, cap);
+    xSemaphoreGive(s_mtx);
+    return ok;
+}
+
+void haRingNoteDrop(uint8_t reason) {
+    if (!s_mtx || !s_task_alive) return;
+    if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(5)) != pdTRUE) return;
+    HaBlock* b = s_block;
+    if (b) b->ring.noteDrop(reason);
+    xSemaphoreGive(s_mtx);
+}
+
+void haRingStats(uint32_t* total, uint8_t* last) {
+    if (!s_mtx || !s_task_alive) return;
+    if (xSemaphoreTake(s_mtx, 0) != pdTRUE) return;
+    HaBlock* b = s_block;
+    if (b) {
+        *total = b->ring.totalDropped();
+        *last  = b->ring.lastDrop();
+    }
+    xSemaphoreGive(s_mtx);
+}
+
+bool haPublishOptions(const ha_ctl::OptionList* three) {
+    if (!s_mtx || !s_task_alive) return false;
+    if (xSemaphoreTake(s_mtx, 0) != pdTRUE) return false;
+    bool ok = false;
+    HaBlock* b = s_block;
+    if (b) {
+        memcpy(b->shared_opts, three, sizeof(b->shared_opts));
+        b->opts_ver_shared++;
+        ok = true;
+    }
+    xSemaphoreGive(s_mtx);
+    return ok;
+}
 
 bool haPublishSnapshot(const HaSnapshot& s) {
     if (!s_mtx || !s_task_alive) return false;
@@ -378,8 +450,24 @@ static const char* closeText(Session::CloseReason r) {
         case Session::CLOSE_OVERSIZE: return "oversize frame";
         case Session::CLOSE_PROTOCOL_ERRORS: return "protocol errors";
         case Session::CLOSE_LINK: return "link";
+        case Session::CLOSE_PLAINTEXT_REFUSED: return "plaintext refused";
+        case Session::CLOSE_HANDSHAKE_KEY: return "handshake failed";
+        case Session::CLOSE_HANDSHAKE: return "handshake failed";
+        case Session::CLOSE_DECRYPT: return "decrypt failed";
+        case Session::CLOSE_NO_KEY: return "no key";
+        case Session::CLOSE_SEAL: return "seal failed";
     }
     return "?";
+}
+
+static ha_ctl::Drop cmdSink(void*, const ha_ctl::Cmd& c, const char* text, size_t len) {
+    return haControlPush(c, text, len);
+}
+
+static bool allPlaceholder(const ha_ctl::OptionList* l) {
+    for (int i = 0; i < kSelectCount; i++)
+        if (!l[i].placeholder) return false;
+    return true;
 }
 
 static void haTask(void*) {
@@ -399,11 +487,24 @@ static void haTask(void*) {
     uint32_t client_since  = 0;
     uint32_t last_rx       = 0;
     uint32_t pending_since = 0;
+    // Control: handshake limits, relist debounce, per-client bookkeeping.
+    ha_ctl::RelistDebounce relist;
+    Deadline relist_check;
+    Deadline hs_lockout;
+    bool     hs_have_attempt = false;
+    uint32_t hs_last_attempt = 0;
+    uint32_t hs_window_start = 0;
+    int      hs_fail_count   = 0;
+    uint32_t client_epoch    = 0;
+    uint32_t hs_us           = 0;
+    bool     hs_logged       = true;
 
     auto closeClient = [&](const char* why) {
         if (s_csock < 0) return;
         Serial.printf("[HA] client closed: %s\n", why);
         closeFd(s_csock);
+        // Resets the session, which wipes the Noise state and the keys in it.
+        b->sess.begin(false, DeviceIdentity{});
         s_subscribed  = false;
         s_eagain_since = 0;
         pending_since = 0;
@@ -428,14 +529,32 @@ static void haTask(void*) {
         announce_left = 0;
     };
 
+    // A client that failed the handshake counts towards the lockout.
+    auto noteClose = [&](Session::CloseReason r, uint32_t t) {
+        if (r != Session::CLOSE_HANDSHAKE_KEY && r != Session::CLOSE_HANDSHAKE) return;
+        if (!hs_fail_count || (uint32_t)(t - hs_window_start) > HA_HANDSHAKE_FAIL_WINDOW_MS) {
+            hs_window_start = t;
+            hs_fail_count   = 0;
+        }
+        if (++hs_fail_count >= HA_HANDSHAKE_FAIL_MAX) {
+            hs_lockout.set(t, HA_HANDSHAKE_LOCKOUT_MS);
+            hs_fail_count = 0;
+            Serial.println("[HA] handshake lockout");
+        }
+    };
+
     while (!s_stop) {
         const uint32_t now = millis();
 
-        // Snapshot from mainAppTask: zero-wait hand-over.
+        // Snapshot and option lists from mainAppTask: zero-wait hand-over.
         if (s_mtx && xSemaphoreTake(s_mtx, 0) == pdTRUE) {
             if (b->shared_ver != b->local_ver) {
                 memcpy(&b->local, &b->shared, sizeof(HaSnapshot));
                 b->local_ver = b->shared_ver;
+            }
+            if (b->opts_ver_shared != b->opts_ver_local) {
+                memcpy(b->opts, b->shared_opts, sizeof(b->opts));
+                b->opts_ver_local = b->opts_ver_shared;
             }
             xSemaphoreGive(s_mtx);
         }
@@ -517,7 +636,7 @@ static void haTask(void*) {
         if (s_usock >= 0) { FD_SET(s_usock, &rd); if (s_usock > maxfd) maxfd = s_usock; }
         struct timeval tv;
         tv.tv_sec  = 0;
-        tv.tv_usec = 200000;
+        tv.tv_usec = haFastWindowOpen() ? 100000 : 200000;   // faster state pushes after a command
         int ready = lwip_select(maxfd + 1, &rd, nullptr, nullptr, &tv);
         const uint32_t t = millis();
 
@@ -526,9 +645,18 @@ static void haTask(void*) {
             int c = lwip_accept(s_lsock, nullptr, nullptr);
             if (c >= 0) {
                 const size_t dma = dmaFree();
-                if (s_csock >= 0 || dma < (size_t)(ART_MIN_DMA_PRE_BURST + HA_ACCEPT_DMA_MARGIN)) {
-                    Serial.printf("[HA] connection refused (%s) dma=%u\n",
-                                  s_csock >= 0 ? "busy" : "memory", (unsigned)dma);
+                const bool control = haControlAllowed();
+                const char* refuse = nullptr;
+                if (s_csock >= 0) refuse = "busy";
+                else if (dma < (size_t)(ART_MIN_DMA_PRE_BURST + HA_ACCEPT_DMA_MARGIN)) refuse = "memory";
+                else if (control) {
+                    // Spacing between handshakes and a lockout after repeated failures.
+                    if (hs_lockout.on && !hs_lockout.due(t)) refuse = "handshake lockout";
+                    else if (hs_have_attempt && (uint32_t)(t - hs_last_attempt) < HA_HANDSHAKE_SPACING_MS)
+                        refuse = "handshake spacing";
+                }
+                if (refuse) {
+                    Serial.printf("[HA] connection refused (%s) dma=%u\n", refuse, (unsigned)dma);
                     lwip_close(c);
                 } else {
                     setNonBlocking(c);
@@ -536,8 +664,31 @@ static void haTask(void*) {
                     lwip_setsockopt(c, SOL_SOCKET, SO_RCVBUF, &rcv, sizeof(rcv));
                     lwip_setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
                     s_csock = c;
-                    b->sess.begin(s_debug, *identity());
+                    const bool restart = control && haIsRestartAllowed();
+                    uint8_t psk[32], eph[32];
+                    const bool have_key = control && haKeyCopy(psk);
+                    if (have_key) haEntropy(eph);
+                    b->sess.begin(s_debug, *identity(), control, have_key ? psk : nullptr,
+                                  have_key ? eph : nullptr, restart);
+                    wipeBytes(psk, sizeof(psk));
+                    wipeBytes(eph, sizeof(eph));
                     b->sess.setSnapshot(&b->local);
+                    if (control) {
+                        hs_have_attempt = true;
+                        hs_last_attempt = t;
+                        hs_us           = 0;
+                        hs_logged       = false;
+                        client_epoch    = haKeyEpoch();
+                        memcpy(b->sent_opts, b->opts, sizeof(b->sent_opts));
+                        b->sess.setOptionSources(&b->sent_opts[0], &b->sent_opts[1], &b->sent_opts[2]);
+                        b->sess.setCommandSink(CommandSink{cmdSink, nullptr});
+                        relist.setSent(haOptionsHash(b->sent_opts), allPlaceholder(b->sent_opts));
+                        relist_check.set(t, 1000);
+                        if (s_mtx && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(10)) == pdTRUE) {
+                            b->ring.reset();   // nothing queued for an earlier client
+                            xSemaphoreGive(s_mtx);
+                        }
+                    }
                     client_since = last_rx = t;
                     pending_since = 0;
                     s_eagain_since = 0;
@@ -558,7 +709,16 @@ static void haTask(void*) {
                 if (errno != EAGAIN && errno != EWOULDBLOCK) closeClient("recv error");
             } else {
                 last_rx = t;
-                if (!b->sess.feed(b->rx, (size_t)n, sink, t)) {
+                const bool timing = !hs_logged;
+                const uint64_t t0 = timing ? (uint64_t)esp_timer_get_time() : 0;
+                const bool fed = b->sess.feed(b->rx, (size_t)n, sink, t);
+                if (timing) hs_us += (uint32_t)((uint64_t)esp_timer_get_time() - t0);
+                if (timing && b->sess.secure()) {
+                    hs_logged = true;   // CPU time spent in the handshake steps, not network time
+                    Serial.printf("[HA] noise handshake ms=%u\n", (unsigned)(hs_us / 1000));
+                }
+                if (!fed) {
+                    noteClose(b->sess.closeReason(), t);
                     closeClient(closeText(b->sess.closeReason()));
                 }
             }
@@ -604,8 +764,18 @@ static void haTask(void*) {
 
         // Client upkeep.
         if (s_csock >= 0) {
+            const bool ctl_now = haControlAllowed();
             if (b->sess.debug() != s_debug) {
                 closeClient("debug changed");
+            } else if (b->sess.controlAllowed() != ctl_now) {
+                closeClient("control changed");
+            } else if (ctl_now && b->sess.listFlags().restart_allowed != haIsRestartAllowed()) {
+                closeClient("restart option changed");
+            } else if (ctl_now && client_epoch != haKeyEpoch()) {
+                closeClient("key changed");
+            } else if (ctl_now && relist_check.due(t) &&
+                       (relist_check.set(t, 1000), relist.update(haOptionsHash(b->opts), t))) {
+                closeClient("entity list changed");
             } else if (!b->sess.helloDone() && (uint32_t)(t - client_since) > HA_HELLO_TIMEOUT_MS) {
                 closeClient("no hello");
             } else if ((uint32_t)(t - last_rx) > HA_IDLE_TIMEOUT_MS) {
@@ -615,12 +785,13 @@ static void haTask(void*) {
             } else {
                 bool ok = true;
                 if (b->sess.subscribed() && push_at.due(t)) {
-                    push_at.set(t, 1000);
+                    push_at.set(t, b->sess.pushIntervalMs(t));
                     ok = b->sess.pushStates(sink, t);
                 } else if (b->sess.hasPendingOutput()) {
                     ok = b->sess.flush(sink, t);
                 }
                 if (!ok || b->sess.closed()) {
+                    noteClose(b->sess.closeReason(), t);
                     closeClient(closeText(b->sess.closeReason()));
                 } else if (b->sess.hasPendingOutput()) {
                     if (!pending_since) pending_since = t | 1u;
@@ -677,6 +848,12 @@ static bool startTask(uint32_t now) {
     b->shared.clear();
     b->local.clear();
     b->shared_ver = b->local_ver = 0;
+    b->opts_ver_shared = b->opts_ver_local = 0;
+    for (int i = 0; i < kSelectCount; i++) {
+        ha_ctl::buildOptions(&b->shared_opts[i], nullptr, nullptr, 0);   // the single option "None"
+        b->opts[i]      = b->shared_opts[i];
+        b->sent_opts[i] = b->shared_opts[i];
+    }
     s_block        = b;
     s_stop         = false;
     s_subscribed   = false;
@@ -719,6 +896,7 @@ void haTick() {
     }
 
     haSnapshotTick(s_subscribed, s_debug);   // edge counters run with or without a client
+    haControlTick();                         // commands from Home Assistant, only with control on
 
     if (!s_task_alive) {
         if (!graceOver(now) || !s_retry.due(now)) return;

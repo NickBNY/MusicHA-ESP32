@@ -571,6 +571,9 @@
 #define NVS_KEY_ANALYTICS       "stats_on"     // anonymous install counter
 #define NVS_KEY_HA_ON           "ha_on"        // Home Assistant (ESPHome API) server, default off
 #define NVS_KEY_HA_DEBUG        "ha_debug"     // Home Assistant debug entities, default off
+#define NVS_KEY_HA_CTL          "ha_ctl"       // Home Assistant may control the panel (Noise only), default off
+#define NVS_KEY_HA_RST          "ha_rst"       // Home Assistant may restart the panel, default off
+#define NVS_KEY_HA_PSK          "ha_psk"       // Noise pre-shared key, 32 raw bytes (blob; NVS is not encrypted)
 #define NVS_KEY_BLUR_BG         "blur_bg"        // Blurred album-art backdrop (#49)
 #define NVS_KEY_OTA_PENDING     "ota_pending"    // Auto-reboot OTA flag
 #define NVS_KEY_OTA_URL         "ota_url"        // Saved firmware URL for auto-reboot OTA
