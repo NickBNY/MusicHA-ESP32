@@ -183,7 +183,7 @@ Updates**. Choose Stable or Nightly in the channel dropdown; the device selects 
 correct build for its own panel.
 
 Panels follow the releases of this repository. A release is offered only when its
-version is strictly higher than the running one (2.5.1 is offered to 2.5.0). To
+version is strictly higher than the running one (2.6.0 is offered to 2.5.1). To
 publish one, see [Publishing a release](docs/guide/updates.md#publishing-a-release-so-panels-pick-it-up).
 
 Interrupted downloads resume rather than restarting. If a transfer stalls, the panel
