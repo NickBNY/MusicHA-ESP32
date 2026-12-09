@@ -555,7 +555,7 @@ Not counted as failures: a local error (HTTPClient -8, or a request that was nev
 
 ### Back-off
 
-Background retries wait 1, 2, 4, 8, 15 and 30 s after the 1st to 6th failure in a row, and stay at 30 s. A speaker that is switched off therefore costs at most about 2 requests a minute, down from one attempt every 2 s. Calls you start by touching the panel are never held back. After a Wi-Fi join the cached speaker is checked at 1, 2 and 4 s before the panel falls back to a scan. When a probe fails, the panel asks the other speakers for the topology (at most once a minute) in case the speaker has a new IP address.
+Background retries wait 1, 2, 4, 8, 15 and 30 s after the 1st to 6th failure in a row, and stay at 30 s. A speaker that is switched off therefore costs about 2 SOAP requests a minute, plus a probe of its description file every 10 s (up to 6 a minute), so roughly 8 requests a minute in total, down from one attempt every 2 s. Calls you start by touching the panel are never held back. After a Wi-Fi join the cached speaker is checked at 1, 2 and 4 s before the panel falls back to a scan. When a probe fails, the panel asks the other speakers for the topology (at most once a minute) in case the speaker has a new IP address.
 
 ### Supervisor
 
