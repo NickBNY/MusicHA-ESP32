@@ -5,7 +5,8 @@
  * (test/test_esphome_proto) and in the host harness.
  *
  * Plaintext frame: 0x00, varint payload length, varint message type, payload.
- * A frame that starts with 0x01 is the Noise protocol, which is not supported.
+ * A frame that starts with 0x01 is the Noise protocol: see NoiseFrameParser below
+ * and esphome_noise.h. FrameParser still reports it as ERR_NOISE so the caller picks.
  *
  * Every inbound byte comes from the network, so the parser is strict:
  * length varint at most 3 bytes and at most kMaxPayload, type varint at most
@@ -346,6 +347,312 @@ inline bool findVarintField(const uint8_t* p, size_t len, uint32_t field, uint32
         return false;
     }
     return found;
+}
+
+// ---------------------------------------------------------------------------
+// Noise framing: 0x01, len16 big endian, body. The body of an encrypted frame
+// is AEAD(type16, len16, payload) + 16-byte tag, so it is at most
+// kMaxPayload + 4 + 16 bytes. A hello or handshake body is shorter.
+// ---------------------------------------------------------------------------
+
+static const size_t kNoiseMaxBody = kMaxPayload + 20;
+
+class NoiseFrameParser {
+public:
+    enum Status : uint8_t {
+        NEED_MORE = 0,
+        FRAME,
+        ERR_PLAINTEXT,     // first byte 0x00: a plaintext client
+        ERR_BAD_PREAMBLE,  // first byte neither 0x00 nor 0x01
+        ERR_OVERSIZE,      // body over kNoiseMaxBody
+    };
+
+    NoiseFrameParser() {
+        memset(buf_, 0, sizeof(buf_));
+        reset();
+    }
+
+    void reset() {
+        state_ = S_PREAMBLE;
+        err_ = NEED_MORE;
+        len_ = 0;
+        got_ = 0;
+    }
+
+    Status error() const { return err_; }
+    // Valid after FRAME until the next push(). Mutable so the body can be
+    // decrypted in place.
+    uint8_t* body() { return buf_; }
+    size_t length() const { return len_; }
+
+    Status push(uint8_t b) {
+        switch (state_) {
+            case S_ERROR:
+                return err_;
+            case S_DONE:
+                state_ = S_PREAMBLE;
+                [[fallthrough]];
+            case S_PREAMBLE:
+                if (b == 0x00) return fail(ERR_PLAINTEXT);
+                if (b != 0x01) return fail(ERR_BAD_PREAMBLE);
+                state_ = S_LEN_HI;
+                len_ = 0;
+                got_ = 0;
+                return NEED_MORE;
+            case S_LEN_HI:
+                len_ = (size_t)b << 8;
+                state_ = S_LEN_LO;
+                return NEED_MORE;
+            case S_LEN_LO:
+                len_ |= b;
+                if (len_ > kNoiseMaxBody) return fail(ERR_OVERSIZE);
+                if (len_ == 0) {
+                    state_ = S_DONE;
+                    return FRAME;
+                }
+                state_ = S_BODY;
+                return NEED_MORE;
+            case S_BODY:
+                buf_[got_++] = b;
+                if (got_ == len_) {
+                    state_ = S_DONE;
+                    return FRAME;
+                }
+                return NEED_MORE;
+        }
+        return NEED_MORE;
+    }
+
+private:
+    enum State : uint8_t { S_PREAMBLE, S_LEN_HI, S_LEN_LO, S_BODY, S_DONE, S_ERROR };
+
+    Status fail(Status e) {
+        state_ = S_ERROR;
+        err_ = e;
+        return e;
+    }
+
+    State state_;
+    Status err_;
+    size_t len_;
+    size_t got_;
+    uint8_t buf_[kNoiseMaxBody];
+};
+
+// ---------------------------------------------------------------------------
+// More field readers. All walk the whole message and validate it, so a
+// malformed body is reported even when the wanted field came first. When a
+// field repeats, the last occurrence wins (protobuf rule for scalars).
+// ---------------------------------------------------------------------------
+
+inline float readFloat(const uint8_t* p) {
+    uint32_t v = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+                 ((uint32_t)p[3] << 24);
+    float f;
+    memcpy(&f, &v, 4);
+    return f;
+}
+
+namespace detail {
+
+// Locates the value of `field` when it has wire type `want` (WT_FIXED32 or
+// WT_LEN). For WT_LEN, *val/*n are the string bytes; for WT_FIXED32, *val
+// points at the 4 bytes and *n is 4. Returns true when found and the message
+// is well formed.
+inline bool findRaw(const uint8_t* p, size_t len, uint32_t field, WireType want,
+                    const uint8_t** val, size_t* n, bool* malformed) {
+    size_t i = 0;
+    bool found = false;
+    bool bad = false;
+    if (malformed) *malformed = false;
+    while (i < len) {
+        uint32_t key;
+        size_t k = readVarint(p + i, len - i, &key);
+        if (!k) { bad = true; break; }
+        i += k;
+        uint32_t wt = key & 7, fn = key >> 3;
+        if (wt == WT_VARINT) {
+            size_t c = 0;
+            while (c < 10 && i + c < len && (p[i + c] & 0x80)) c++;
+            if (c >= 10 || i + c >= len) { bad = true; break; }
+            i += c + 1;
+        } else if (wt == WT_LEN) {
+            uint32_t l;
+            k = readVarint(p + i, len - i, &l);
+            if (!k || l > len - i - k) { bad = true; break; }
+            if (fn == field && want == WT_LEN) {
+                *val = p + i + k;
+                *n = l;
+                found = true;
+            }
+            i += k + l;
+        } else if (wt == WT_FIXED32) {
+            if (len - i < 4) { bad = true; break; }
+            if (fn == field && want == WT_FIXED32) {
+                *val = p + i;
+                *n = 4;
+                found = true;
+            }
+            i += 4;
+        } else if (wt == WT_FIXED64) {
+            if (len - i < 8) { bad = true; break; }
+            i += 8;
+        } else {
+            bad = true;
+            break;
+        }
+    }
+    if (bad || i != len) {
+        if (malformed) *malformed = true;
+        return false;
+    }
+    return found;
+}
+
+}  // namespace detail
+
+// fixed32 field (keys, floats). The raw 32 bits are returned.
+inline bool findFixed32Field(const uint8_t* p, size_t len, uint32_t field, uint32_t* out,
+                             bool* malformed) {
+    const uint8_t* v = nullptr;
+    size_t n = 0;
+    if (!detail::findRaw(p, len, field, WT_FIXED32, &v, &n, malformed)) return false;
+    if (out) *out = (uint32_t)v[0] | ((uint32_t)v[1] << 8) | ((uint32_t)v[2] << 16) |
+                    ((uint32_t)v[3] << 24);
+    return true;
+}
+
+// float field (fixed32 on the wire). NaN and infinity pass through.
+inline bool findFloatField(const uint8_t* p, size_t len, uint32_t field, float* out,
+                           bool* malformed) {
+    const uint8_t* v = nullptr;
+    size_t n = 0;
+    if (!detail::findRaw(p, len, field, WT_FIXED32, &v, &n, malformed)) return false;
+    if (out) *out = readFloat(v);
+    return true;
+}
+
+// String (length-delimited) field. Copies at most cap bytes into out and
+// always sets *out_len to the real length, so the caller refuses a value with
+// *out_len > cap. No terminator is written.
+inline bool findStringField(const uint8_t* p, size_t len, uint32_t field, uint8_t* out,
+                            size_t cap, size_t* out_len, bool* malformed) {
+    const uint8_t* v = nullptr;
+    size_t n = 0;
+    if (!detail::findRaw(p, len, field, WT_LEN, &v, &n, malformed)) return false;
+    if (out_len) *out_len = n;
+    if (out && n) memcpy(out, v, n < cap ? n : cap);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Command messages from the client (message ids of the ESPHome API).
+// Decoders do not interpret values: validation belongs to the caller. A
+// string is returned as a pointer into the message body, valid while the
+// body is, so nothing is copied. They return false only for a malformed body.
+// ---------------------------------------------------------------------------
+
+static const uint32_t kMsgNumberCommand = 51;
+static const uint32_t kMsgSelectCommand = 54;
+static const uint32_t kMsgButtonCommand = 62;
+static const uint32_t kMsgMediaPlayerCommand = 65;
+
+namespace detail {
+
+inline bool stringPtr(const uint8_t* p, size_t len, uint32_t field, const uint8_t** s,
+                      size_t* n, bool* has) {
+    bool bad = false;
+    const uint8_t* v = nullptr;
+    size_t l = 0;
+    *has = findRaw(p, len, field, WT_LEN, &v, &l, &bad);
+    if (bad) return false;
+    *s = *has ? v : nullptr;
+    *n = *has ? l : 0;
+    return true;
+}
+
+inline bool boolField(const uint8_t* p, size_t len, uint32_t field, bool* out) {
+    uint32_t v = 0;
+    bool bad = false;
+    findVarintField(p, len, field, &v, &bad);
+    if (bad) return false;
+    *out = v != 0;
+    return true;
+}
+
+}  // namespace detail
+
+struct NumberCommand {
+    uint32_t key;
+    float state;
+};
+
+struct SelectCommand {
+    uint32_t key;
+    const uint8_t* state;  // not terminated
+    size_t state_len;
+};
+
+struct ButtonCommand {
+    uint32_t key;
+};
+
+struct MediaPlayerCommand {
+    uint32_t key;
+    bool has_command;
+    uint32_t command;
+    bool has_volume;
+    float volume;
+    bool has_media_url;
+    const uint8_t* media_url;  // not terminated
+    size_t media_url_len;
+    bool has_announcement;
+    bool announcement;
+};
+
+inline bool decodeNumberCommand(const uint8_t* p, size_t len, NumberCommand* o) {
+    bool bad = false;
+    o->key = 0;
+    o->state = 0.0f;
+    findFixed32Field(p, len, 1, &o->key, &bad);
+    if (bad) return false;
+    findFloatField(p, len, 2, &o->state, &bad);
+    return !bad;
+}
+
+inline bool decodeSelectCommand(const uint8_t* p, size_t len, SelectCommand* o) {
+    bool bad = false;
+    o->key = 0;
+    findFixed32Field(p, len, 1, &o->key, &bad);
+    if (bad) return false;
+    bool has;
+    return detail::stringPtr(p, len, 2, &o->state, &o->state_len, &has);
+}
+
+inline bool decodeButtonCommand(const uint8_t* p, size_t len, ButtonCommand* o) {
+    bool bad = false;
+    o->key = 0;
+    findFixed32Field(p, len, 1, &o->key, &bad);
+    return !bad;
+}
+
+inline bool decodeMediaPlayerCommand(const uint8_t* p, size_t len, MediaPlayerCommand* o) {
+    bool bad = false;
+    *o = MediaPlayerCommand{};
+    findFixed32Field(p, len, 1, &o->key, &bad);
+    if (bad) return false;
+    if (!detail::boolField(p, len, 2, &o->has_command)) return false;
+    bool b = false;
+    findVarintField(p, len, 3, &o->command, &b);
+    if (b) return false;
+    if (!detail::boolField(p, len, 4, &o->has_volume)) return false;
+    findFloatField(p, len, 5, &o->volume, &b);
+    if (b) return false;
+    if (!detail::boolField(p, len, 6, &o->has_media_url)) return false;
+    bool has;
+    if (!detail::stringPtr(p, len, 7, &o->media_url, &o->media_url_len, &has)) return false;
+    return detail::boolField(p, len, 8, &o->has_announcement) &&
+           detail::boolField(p, len, 9, &o->announcement);
 }
 
 // ---------------------------------------------------------------------------

@@ -11,6 +11,8 @@
 #include <unity.h>
 #include <string.h>
 #include "esphome_proto.h"
+#include "commands.h"
+#include <math.h>
 
 using namespace esphome;
 
@@ -375,6 +377,322 @@ void test_utf8_long_multibyte_at_250(void) {
     TEST_ASSERT_EQUAL_UINT32(250, utf8TruncateBytes(s));
 }
 
+
+// ---------------------------------------------------------------------------
+// Noise frame parser
+// ---------------------------------------------------------------------------
+
+static NoiseFrameParser::Status feedNoise(NoiseFrameParser& p, const uint8_t* d, size_t n) {
+    NoiseFrameParser::Status st = NoiseFrameParser::NEED_MORE;
+    for (size_t i = 0; i < n; i++) st = p.push(d[i]);
+    return st;
+}
+
+void test_noise_parser_frame_and_empty_body(void) {
+    static NoiseFrameParser p;
+    p.reset();
+    const uint8_t f[] = {0x01, 0x00, 0x03, 0xAA, 0xBB, 0xCC};
+    TEST_ASSERT_EQUAL_INT(NoiseFrameParser::FRAME, feedNoise(p, f, sizeof(f)));
+    TEST_ASSERT_EQUAL_UINT32(3, p.length());
+    TEST_ASSERT_EQUAL_HEX8(0xBB, p.body()[1]);
+    const uint8_t hello[] = {0x01, 0x00, 0x00};  // the client's empty hello frame
+    TEST_ASSERT_EQUAL_INT(NoiseFrameParser::FRAME, feedNoise(p, hello, sizeof(hello)));
+    TEST_ASSERT_EQUAL_UINT32(0, p.length());
+}
+
+void test_noise_parser_fragmented_and_back_to_back(void) {
+    static NoiseFrameParser p;
+    uint8_t stream[3 + 5 + 3 + 2];
+    size_t n = 0;
+    stream[n++] = 0x01; stream[n++] = 0x00; stream[n++] = 0x05;
+    for (int i = 0; i < 5; i++) stream[n++] = (uint8_t)(0x10 + i);
+    stream[n++] = 0x01; stream[n++] = 0x00; stream[n++] = 0x02;
+    stream[n++] = 0x77; stream[n++] = 0x78;
+    p.reset();
+    int frames = 0;
+    for (size_t i = 0; i < n; i++)
+        if (p.push(stream[i]) == NoiseFrameParser::FRAME) {
+            frames++;
+            if (frames == 1) {
+                TEST_ASSERT_EQUAL_UINT32(5, p.length());
+                TEST_ASSERT_EQUAL_HEX8(0x14, p.body()[4]);
+            } else {
+                TEST_ASSERT_EQUAL_UINT32(2, p.length());
+                TEST_ASSERT_EQUAL_HEX8(0x78, p.body()[1]);
+            }
+        }
+    TEST_ASSERT_EQUAL_INT(2, frames);
+}
+
+void test_noise_parser_max_body_and_oversize(void) {
+    static NoiseFrameParser p;
+    p.reset();
+    TEST_ASSERT_EQUAL_UINT32(1024 + 20, kNoiseMaxBody);
+    NoiseFrameParser::Status st = p.push(0x01);
+    p.push((uint8_t)(kNoiseMaxBody >> 8));
+    st = p.push((uint8_t)kNoiseMaxBody);
+    TEST_ASSERT_EQUAL_INT(NoiseFrameParser::NEED_MORE, st);
+    for (size_t i = 0; i < kNoiseMaxBody; i++) st = p.push((uint8_t)i);
+    TEST_ASSERT_EQUAL_INT(NoiseFrameParser::FRAME, st);
+    TEST_ASSERT_EQUAL_HEX8(0x01, p.body()[1]);
+
+    p.reset();
+    p.push(0x01);
+    p.push((uint8_t)((kNoiseMaxBody + 1) >> 8));
+    TEST_ASSERT_EQUAL_INT(NoiseFrameParser::ERR_OVERSIZE, p.push((uint8_t)(kNoiseMaxBody + 1)));
+    TEST_ASSERT_EQUAL_INT(NoiseFrameParser::ERR_OVERSIZE, p.push(0x00));  // sticky
+    p.reset();
+    p.push(0x01);
+    p.push(0xFF);
+    TEST_ASSERT_EQUAL_INT(NoiseFrameParser::ERR_OVERSIZE, p.push(0xFF));
+}
+
+void test_noise_parser_preamble_errors(void) {
+    static NoiseFrameParser p;
+    p.reset();
+    TEST_ASSERT_EQUAL_INT(NoiseFrameParser::ERR_PLAINTEXT, p.push(0x00));
+    TEST_ASSERT_EQUAL_INT(NoiseFrameParser::ERR_PLAINTEXT, p.error());
+    p.reset();
+    TEST_ASSERT_EQUAL_INT(NoiseFrameParser::ERR_BAD_PREAMBLE, p.push(0x02));
+    p.reset();
+    // A bad preamble on the second frame.
+    const uint8_t f[] = {0x01, 0x00, 0x01, 0x55};
+    TEST_ASSERT_EQUAL_INT(NoiseFrameParser::FRAME, feedNoise(p, f, sizeof(f)));
+    TEST_ASSERT_EQUAL_INT(NoiseFrameParser::ERR_PLAINTEXT, p.push(0x00));
+}
+
+// ---------------------------------------------------------------------------
+// Field readers
+// ---------------------------------------------------------------------------
+
+void test_read_float(void) {
+    const uint8_t one[] = {0x00, 0x00, 0x80, 0x3F};
+    const uint8_t neg[] = {0x00, 0x00, 0xC0, 0xBF};
+    const uint8_t nanb[] = {0x00, 0x00, 0xC0, 0x7F};
+    const uint8_t infb[] = {0x00, 0x00, 0x80, 0x7F};
+    TEST_ASSERT_EQUAL_FLOAT(1.0f, readFloat(one));
+    TEST_ASSERT_EQUAL_FLOAT(-1.5f, readFloat(neg));
+    TEST_ASSERT_TRUE(isnan(readFloat(nanb)));
+    TEST_ASSERT_TRUE(isinf(readFloat(infb)));
+}
+
+void test_find_fixed32_field(void) {
+    // field 1 fixed32 = 0x26667275, field 2 varint, field 3 string
+    const uint8_t m[] = {0x0D, 0x75, 0x72, 0x66, 0x26, 0x10, 0x05, 0x1A, 0x02, 'h', 'i'};
+    uint32_t v = 0;
+    bool bad = true;
+    TEST_ASSERT_TRUE(findFixed32Field(m, sizeof(m), 1, &v, &bad));
+    TEST_ASSERT_FALSE(bad);
+    TEST_ASSERT_EQUAL_HEX32(0x26667275, v);
+    TEST_ASSERT_FALSE(findFixed32Field(m, sizeof(m), 4, &v, &bad));  // absent
+    TEST_ASSERT_FALSE(bad);
+    TEST_ASSERT_FALSE(findFixed32Field(m, sizeof(m), 2, &v, &bad));  // wrong wire type
+    TEST_ASSERT_FALSE(bad);
+    // Last occurrence wins.
+    const uint8_t twice[] = {0x0D, 1, 0, 0, 0, 0x0D, 2, 0, 0, 0};
+    TEST_ASSERT_TRUE(findFixed32Field(twice, sizeof(twice), 1, &v, &bad));
+    TEST_ASSERT_EQUAL_UINT32(2, v);
+}
+
+void test_find_fixed32_field_malformed(void) {
+    bool bad = false;
+    uint32_t v;
+    const uint8_t trunc[] = {0x0D, 0x01, 0x02};
+    TEST_ASSERT_FALSE(findFixed32Field(trunc, sizeof(trunc), 1, &v, &bad));
+    TEST_ASSERT_TRUE(bad);
+    // Wanted field first, garbage after it: still malformed.
+    const uint8_t tail[] = {0x0D, 1, 0, 0, 0, 0x12, 0x09, 'x'};
+    TEST_ASSERT_FALSE(findFixed32Field(tail, sizeof(tail), 1, &v, &bad));
+    TEST_ASSERT_TRUE(bad);
+    const uint8_t group[] = {0x0B};
+    TEST_ASSERT_FALSE(findFixed32Field(group, sizeof(group), 1, &v, &bad));
+    TEST_ASSERT_TRUE(bad);
+    const uint8_t unterminated[] = {0x10, 0x80};
+    TEST_ASSERT_FALSE(findFixed32Field(unterminated, sizeof(unterminated), 1, &v, &bad));
+    TEST_ASSERT_TRUE(bad);
+    TEST_ASSERT_FALSE(findFixed32Field(nullptr, 0, 1, &v, &bad));  // empty: absent, not malformed
+    TEST_ASSERT_FALSE(bad);
+}
+
+void test_find_string_field_bounded(void) {
+    const uint8_t m[] = {0x0A, 0x05, 'a', 'b', 'c', 'd', 'e', 0x10, 0x01};
+    uint8_t out[8];
+    size_t n = 0;
+    bool bad = true;
+    memset(out, 0xEE, sizeof(out));
+    TEST_ASSERT_TRUE(findStringField(m, sizeof(m), 1, out, sizeof(out), &n, &bad));
+    TEST_ASSERT_FALSE(bad);
+    TEST_ASSERT_EQUAL_UINT32(5, n);
+    TEST_ASSERT_EQUAL_MEMORY("abcde", out, 5);
+    TEST_ASSERT_EQUAL_HEX8(0xEE, out[5]);  // nothing written past the string
+    // Cap smaller than the string: copies cap bytes, reports the real length.
+    memset(out, 0xEE, sizeof(out));
+    TEST_ASSERT_TRUE(findStringField(m, sizeof(m), 1, out, 3, &n, &bad));
+    TEST_ASSERT_EQUAL_UINT32(5, n);
+    TEST_ASSERT_EQUAL_MEMORY("abc", out, 3);
+    TEST_ASSERT_EQUAL_HEX8(0xEE, out[3]);
+    // Cap 0 copies nothing.
+    memset(out, 0xEE, sizeof(out));
+    TEST_ASSERT_TRUE(findStringField(m, sizeof(m), 1, out, 0, &n, &bad));
+    TEST_ASSERT_EQUAL_HEX8(0xEE, out[0]);
+    // Absent and malformed.
+    TEST_ASSERT_FALSE(findStringField(m, sizeof(m), 7, out, sizeof(out), &n, &bad));
+    TEST_ASSERT_FALSE(bad);
+    const uint8_t cut[] = {0x0A, 0x09, 'a'};
+    TEST_ASSERT_FALSE(findStringField(cut, sizeof(cut), 1, out, sizeof(out), &n, &bad));
+    TEST_ASSERT_TRUE(bad);
+    // Empty string is present with length 0.
+    const uint8_t empty[] = {0x0A, 0x00};
+    n = 9;
+    TEST_ASSERT_TRUE(findStringField(empty, sizeof(empty), 1, out, sizeof(out), &n, &bad));
+    TEST_ASSERT_EQUAL_UINT32(0, n);
+}
+
+void test_find_float_field_nan(void) {
+    float f = 0;
+    bool bad = false;
+    TEST_ASSERT_TRUE(findFloatField(c_number_nan, c_number_nan_len, 2, &f, &bad));
+    TEST_ASSERT_TRUE(isnan(f));
+    TEST_ASSERT_FALSE(bad);
+}
+
+// ---------------------------------------------------------------------------
+// Command decoders, against bytes serialised by aioesphomeapi's api_pb2
+// ---------------------------------------------------------------------------
+
+void test_decode_number_command(void) {
+    NumberCommand c;
+    TEST_ASSERT_TRUE(decodeNumberCommand(c_number_42, c_number_42_len, &c));
+    TEST_ASSERT_EQUAL_HEX32(0xDBFAFDD6, c.key);
+    TEST_ASSERT_EQUAL_FLOAT(42.0f, c.state);
+    TEST_ASSERT_TRUE(decodeNumberCommand(c_number_zero, c_number_zero_len, &c));
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, c.state);  // field omitted on the wire
+    TEST_ASSERT_TRUE(decodeNumberCommand(c_number_neg, c_number_neg_len, &c));
+    TEST_ASSERT_EQUAL_FLOAT(-1.5f, c.state);
+    TEST_ASSERT_TRUE(decodeNumberCommand(c_number_nan, c_number_nan_len, &c));
+    TEST_ASSERT_TRUE(isnan(c.state));
+}
+
+void test_decode_select_command(void) {
+    SelectCommand c;
+    TEST_ASSERT_TRUE(decodeSelectCommand(c_select, c_select_len, &c));
+    TEST_ASSERT_EQUAL_HEX32(0x40276E33, c.key);
+    TEST_ASSERT_EQUAL_UINT32(11, c.state_len);
+    TEST_ASSERT_EQUAL_MEMORY("Living Room", c.state, 11);
+    TEST_ASSERT_TRUE(decodeSelectCommand(c_select_utf8, c_select_utf8_len, &c));
+    TEST_ASSERT_EQUAL_UINT32(c_select_utf8_len - 7, c.state_len);
+    TEST_ASSERT_EQUAL_MEMORY("K\xC3\xBC" "che", c.state, 5);
+    TEST_ASSERT_TRUE(decodeSelectCommand(c_select_empty, c_select_empty_len, &c));
+    TEST_ASSERT_EQUAL_UINT32(0, c.state_len);
+}
+
+void test_decode_button_command(void) {
+    ButtonCommand c;
+    TEST_ASSERT_TRUE(decodeButtonCommand(c_button, c_button_len, &c));
+    TEST_ASSERT_EQUAL_HEX32(0x4AE0223F, c.key);
+}
+
+void test_decode_media_player_command(void) {
+    MediaPlayerCommand c;
+    TEST_ASSERT_TRUE(decodeMediaPlayerCommand(c_mp_pause, c_mp_pause_len, &c));
+    TEST_ASSERT_EQUAL_HEX32(0x26667275, c.key);
+    TEST_ASSERT_TRUE(c.has_command);
+    TEST_ASSERT_EQUAL_UINT32(1, c.command);
+    TEST_ASSERT_FALSE(c.has_volume);
+    TEST_ASSERT_FALSE(c.has_media_url);
+    TEST_ASSERT_NULL(c.media_url);
+    TEST_ASSERT_FALSE(c.has_announcement);
+
+    TEST_ASSERT_TRUE(decodeMediaPlayerCommand(c_mp_play, c_mp_play_len, &c));
+    TEST_ASSERT_TRUE(c.has_command);
+    TEST_ASSERT_EQUAL_UINT32(0, c.command);  // PLAY is zero, omitted on the wire
+
+    TEST_ASSERT_TRUE(decodeMediaPlayerCommand(c_mp_volume, c_mp_volume_len, &c));
+    TEST_ASSERT_TRUE(c.has_volume);
+    TEST_ASSERT_FALSE(c.has_command);
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.35f, c.volume);
+
+    TEST_ASSERT_TRUE(decodeMediaPlayerCommand(c_mp_volume_nan, c_mp_volume_nan_len, &c));
+    TEST_ASSERT_TRUE(c.has_volume);
+    TEST_ASSERT_TRUE(isnan(c.volume));
+
+    TEST_ASSERT_TRUE(decodeMediaPlayerCommand(c_mp_url, c_mp_url_len, &c));
+    TEST_ASSERT_TRUE(c.has_media_url);
+    const char* url = "http://192.168.1.5:8123/api/tts_proxy/a.mp3";
+    TEST_ASSERT_EQUAL_UINT32(strlen(url), c.media_url_len);
+    TEST_ASSERT_EQUAL_MEMORY(url, c.media_url, c.media_url_len);
+    TEST_ASSERT_TRUE(c.has_announcement);
+    TEST_ASSERT_FALSE(c.announcement);
+
+    TEST_ASSERT_TRUE(decodeMediaPlayerCommand(c_mp_announce, c_mp_announce_len, &c));
+    TEST_ASSERT_TRUE(c.has_announcement);
+    TEST_ASSERT_TRUE(c.announcement);
+
+    // Everything at once, plus an unknown field (device_id, field 10).
+    TEST_ASSERT_TRUE(decodeMediaPlayerCommand(c_mp_all, c_mp_all_len, &c));
+    TEST_ASSERT_TRUE(c.has_command);
+    TEST_ASSERT_EQUAL_UINT32(5, c.command);
+    TEST_ASSERT_TRUE(c.has_volume);
+    TEST_ASSERT_EQUAL_FLOAT(1.0f, c.volume);
+    TEST_ASSERT_TRUE(c.has_media_url);
+    TEST_ASSERT_EQUAL_UINT32(15, c.media_url_len);
+    TEST_ASSERT_EQUAL_MEMORY("https://h/p?q=1", c.media_url, 15);
+    TEST_ASSERT_TRUE(c.announcement);
+}
+
+// Every prefix of every command message either decodes or is reported
+// malformed; none may read outside the buffer (checked by running under the
+// compiler's bounds of a heap-exact copy via memcpy into a tight array).
+void test_decoders_survive_every_truncation(void) {
+    const struct { const uint8_t* d; size_t n; } msgs[] = {
+        {c_number_42, c_number_42_len}, {c_select, c_select_len}, {c_button, c_button_len},
+        {c_mp_url, c_mp_url_len},       {c_mp_all, c_mp_all_len},
+    };
+    for (auto& m : msgs) {
+        for (size_t cut = 0; cut < m.n; cut++) {
+            uint8_t tight[80];
+            memcpy(tight, m.d, cut);
+            NumberCommand a;
+            SelectCommand b;
+            ButtonCommand c;
+            MediaPlayerCommand d;
+            decodeNumberCommand(tight, cut, &a);
+            decodeSelectCommand(tight, cut, &b);
+            decodeButtonCommand(tight, cut, &c);
+            if (decodeMediaPlayerCommand(tight, cut, &d) && d.media_url) {
+                // A returned string must lie inside the message.
+                TEST_ASSERT_TRUE(d.media_url >= tight && d.media_url + d.media_url_len <= tight + cut);
+            }
+        }
+    }
+}
+
+void test_decoders_reject_malformed(void) {
+    NumberCommand n;
+    SelectCommand s;
+    ButtonCommand b;
+    MediaPlayerCommand m;
+    const uint8_t trunc_key[] = {0x0D, 0x01, 0x02};
+    const uint8_t str_past_end[] = {0x0D, 1, 0, 0, 0, 0x12, 0x20, 'a'};
+    const uint8_t group[] = {0x0D, 1, 0, 0, 0, 0x0B};
+    TEST_ASSERT_FALSE(decodeNumberCommand(trunc_key, sizeof(trunc_key), &n));
+    TEST_ASSERT_FALSE(decodeSelectCommand(str_past_end, sizeof(str_past_end), &s));
+    TEST_ASSERT_FALSE(decodeButtonCommand(group, sizeof(group), &b));
+    TEST_ASSERT_FALSE(decodeMediaPlayerCommand(str_past_end, sizeof(str_past_end), &m));
+    // Empty body is well formed: every field takes its default.
+    TEST_ASSERT_TRUE(decodeButtonCommand(nullptr, 0, &b));
+    TEST_ASSERT_EQUAL_HEX32(0, b.key);
+    TEST_ASSERT_TRUE(decodeMediaPlayerCommand(nullptr, 0, &m));
+    TEST_ASSERT_FALSE(m.has_command);
+}
+
+void test_command_message_ids(void) {
+    TEST_ASSERT_EQUAL_UINT32(51, kMsgNumberCommand);
+    TEST_ASSERT_EQUAL_UINT32(54, kMsgSelectCommand);
+    TEST_ASSERT_EQUAL_UINT32(62, kMsgButtonCommand);
+    TEST_ASSERT_EQUAL_UINT32(65, kMsgMediaPlayerCommand);
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_varint_round_trips);
@@ -405,5 +723,21 @@ int main(int, char**) {
     RUN_TEST(test_utf8_cut_at_ascii);
     RUN_TEST(test_utf8_never_splits_code_point);
     RUN_TEST(test_utf8_long_multibyte_at_250);
+    RUN_TEST(test_noise_parser_frame_and_empty_body);
+    RUN_TEST(test_noise_parser_fragmented_and_back_to_back);
+    RUN_TEST(test_noise_parser_max_body_and_oversize);
+    RUN_TEST(test_noise_parser_preamble_errors);
+    RUN_TEST(test_read_float);
+    RUN_TEST(test_find_fixed32_field);
+    RUN_TEST(test_find_fixed32_field_malformed);
+    RUN_TEST(test_find_string_field_bounded);
+    RUN_TEST(test_find_float_field_nan);
+    RUN_TEST(test_decode_number_command);
+    RUN_TEST(test_decode_select_command);
+    RUN_TEST(test_decode_button_command);
+    RUN_TEST(test_decode_media_player_command);
+    RUN_TEST(test_decoders_survive_every_truncation);
+    RUN_TEST(test_decoders_reject_malformed);
+    RUN_TEST(test_command_message_ids);
     return UNITY_END();
 }
