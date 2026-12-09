@@ -82,6 +82,7 @@ struct Signals {
     bool     otaBusy;
     uint32_t uptimeS;
     uint32_t untouchedMs;       // sonos_sync::untouchedMs(last_touch_time)
+    uint8_t  speakerLink;       // diagnostic only: sonos_link::State of the selected speaker
 };
 struct Cfg {
     uint32_t graceMs;             // continuous unhealthy before the first action
@@ -209,6 +210,8 @@ inline bool rungApplies(Rung r, Cause cause, const Signals& s, const Cfg& c, con
         case R_WIFI_RECONNECT:
             return cause == CS_WIFI_DOWN || cause == CS_GATEWAY;
         case R_WIFI_CYCLE:
+            // A silent speaker while the router answers is not a Wi-Fi fault.
+            if (cause == CS_SPEAKER_SILENT && s.gateway == GW_OK) return false;
             return ((cause == CS_WIFI_DOWN || cause == CS_GATEWAY) && tried(l, R_WIFI_RECONNECT)) ||
                    cause == CS_MUTEX_STUCK ||
                    (cause == CS_SPEAKER_SILENT && tried(l, R_RESOLVE_SPEAKERS) &&
@@ -221,6 +224,7 @@ inline bool rungApplies(Rung r, Cause cause, const Signals& s, const Cfg& c, con
                    (cause == CS_POLL_STALLED ||
                     (cause == CS_SPEAKER_SILENT && tried(l, R_RESOLVE_SPEAKERS)));
         case R_REBOOT: {
+            if (cause == CS_SPEAKER_SILENT && s.gateway == GW_OK) return false;
             const uint32_t after = (cause == CS_MUTEX_STUCK) ? c.rebootAfterMutexMs : c.rebootAfterMs;
             return sonos_sync::elapsed(now, l.unhealthySince, after) && rebootAllowed(s, c, g);
         }

@@ -123,6 +123,7 @@ void test_wifi_down_ladder_order_and_cooldowns(void) {
 }
 void test_speaker_silent_skips_wifi_rungs_until_resolve_and_restart_tried(void) {
     Ladder l = {}; Signals s = healthy(); s.sonosSilentMs = 120000;
+    s.gateway = GW_UNKNOWN;   // the router has not been probed: the full ladder stays
     Walk w = walk(l, 1000, 1000000, s, cfg(), noRestarts());
     TEST_ASSERT_EQUAL(4, w.n);
     TEST_ASSERT_EQUAL(R_RESOLVE_SPEAKERS, w.seq[0]);
@@ -131,6 +132,29 @@ void test_speaker_silent_skips_wifi_rungs_until_resolve_and_restart_tried(void) 
     TEST_ASSERT_EQUAL(R_REBOOT, w.seq[3]);
     TEST_ASSERT_TRUE(w.at[1] - w.at[0] >= 180000);
     TEST_ASSERT_TRUE(w.at[2] - w.at[1] >= 180000);
+}
+void test_speaker_silent_with_gateway_ok_never_cycles_wifi_or_reboots(void) {
+    Ladder l = {}; Signals s = healthy(); s.sonosSilentMs = 120000; s.gateway = GW_OK;
+    Walk w = walk(l, 1000, 3600000, s, cfg(), noRestarts());   // an hour, past the 15 minute mark
+    TEST_ASSERT_EQUAL(2, w.n);
+    TEST_ASSERT_EQUAL(R_RESOLVE_SPEAKERS, w.seq[0]);
+    TEST_ASSERT_EQUAL(R_RESTART_SONOS_TASKS, w.seq[1]);
+    for (int i = 0; i < w.n; i++) {
+        TEST_ASSERT_NOT_EQUAL(R_WIFI_CYCLE, w.seq[i]);
+        TEST_ASSERT_NOT_EQUAL(R_REBOOT, w.seq[i]);
+    }
+}
+void test_speaker_silent_with_gateway_fail_keeps_wifi_ladder(void) {
+    Ladder l = {}; Signals s = healthy(); s.sonosSilentMs = 120000; s.gateway = GW_FAIL;
+    Walk w = walk(l, 1000, 1000000, s, cfg(), noRestarts());
+    bool cycle = false, reboot = false;
+    for (int i = 0; i < w.n; i++) { cycle |= w.seq[i] == R_WIFI_CYCLE; reboot |= w.seq[i] == R_REBOOT; }
+    TEST_ASSERT_TRUE(cycle);
+    TEST_ASSERT_TRUE(reboot);
+}
+void test_speaker_link_signal_is_diagnostic_only(void) {
+    Signals s = healthy(); s.speakerLink = 3;
+    TEST_ASSERT_EQUAL(CS_OK, classify(s, cfg()));
 }
 void test_latched_flag_takes_rung_one_first(void) {
     Ladder l = {}; Signals s = healthy(); s.latchedMask = 2; s.sonosSilentMs = 120000;
@@ -384,6 +408,9 @@ int main(int, char**) {
     RUN_TEST(test_grace_before_first_action);
     RUN_TEST(test_wifi_down_ladder_order_and_cooldowns);
     RUN_TEST(test_speaker_silent_skips_wifi_rungs_until_resolve_and_restart_tried);
+    RUN_TEST(test_speaker_silent_with_gateway_ok_never_cycles_wifi_or_reboots);
+    RUN_TEST(test_speaker_silent_with_gateway_fail_keeps_wifi_ladder);
+    RUN_TEST(test_speaker_link_signal_is_diagnostic_only);
     RUN_TEST(test_latched_flag_takes_rung_one_first);
     RUN_TEST(test_poll_stalled_restarts_tasks_not_wifi);
     RUN_TEST(test_mutex_stuck_cycles_wifi_never_restarts_tasks);

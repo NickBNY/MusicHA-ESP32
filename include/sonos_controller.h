@@ -579,4 +579,11 @@ struct SonosLinkStats {
     uint32_t ignored;
 };
 SonosLinkStats sonosLinkStats();
+// Link state of the transport target (sonos_link::State as a number, 0 = OK) and a short
+// description for the UI. Read-only, any task; nothing is sent. State is 0 with no speaker.
+uint8_t  sonosLinkState();
+// Seconds since the first failure of the current episode, or since the last answer while
+// the link is OK; 0 with no speaker or no history.
+uint32_t sonosLinkAgeS();
+void     sonosLinkSummary(char* buf, size_t n);
 #endif // SONOS_CONTROLLER_H

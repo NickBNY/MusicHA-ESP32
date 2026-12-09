@@ -236,6 +236,24 @@ SonosLinkStats sonosLinkStats() {
     return { g_link_stats.losses.load(), g_link_stats.reconnects.load(), g_link_stats.probes.load(),
              g_link_stats.probe_fails.load(), g_link_stats.resolves.load(), g_link_stats.ignored.load() };
 }
+static uint32_t linkAgeMs(const sonos_link::Monitor& m, uint32_t now) {
+    if (m.firstFailMs) return (uint32_t)(now - m.firstFailMs);
+    if (m.lastContactMs) return (uint32_t)(now - m.lastContactMs);
+    return 0;
+}
+uint8_t sonosLinkState() {
+    const SonosDevice* dev = sonos.transportTarget();
+    return dev ? (uint8_t)dev->link.state() : (uint8_t)sonos_link::OK;
+}
+uint32_t sonosLinkAgeS() {
+    const SonosDevice* dev = sonos.transportTarget();
+    return dev ? linkAgeMs(dev->link, millis()) / 1000u : 0;
+}
+void sonosLinkSummary(char* buf, size_t n) {
+    const SonosDevice* dev = sonos.transportTarget();
+    if (!dev) { if (buf && n) buf[0] = 0; return; }
+    sonos_link::describe(dev->link.state(), linkAgeMs(dev->link, millis()), buf, n);
+}
 static const char* linkStateName(sonos_link::State s) {
     switch (s) {
         case sonos_link::OK:           return "OK";

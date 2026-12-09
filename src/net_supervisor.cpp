@@ -152,6 +152,7 @@ static Signals readSignals(uint32_t now) {
     s.artExpected   = albumArtTaskHandle != NULL && !ota_in_progress;
     s.topologyAgeMs = last_topology_ok_ms ? ageOf(now, last_topology_ok_ms) : now;
     s.uptimeS = now / 1000u;
+    s.speakerLink = sonosLinkState();
     s.untouchedMs = sonos_sync::untouchedMs(now, last_touch_time);
     // network_mutex: held, and no request has ended since the last look.
     const bool held = network_mutex && xSemaphoreGetMutexHolder(network_mutex) != NULL;
