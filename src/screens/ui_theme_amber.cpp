@@ -1,35 +1,34 @@
 /**
- * "Amber" player theme — artboard 1a of "SonosESP Amber".
+ * "Amber" player theme - artboard 1a of "SonosESP Amber".
  *
- * A flat two-column panel: artwork edge to edge down the left with a shelf
- * beneath it, and every control permanently visible on the right. Nothing here
- * tints from the album; the ground is fixed (THEME_BG_FLAT) and gold is the only
- * action colour.
+ * A flat two-column panel: a clock band, the artwork square and the transport
+ * row stacked down the left, and every control permanently visible on the right.
+ * Nothing here tints from the album; the ground is fixed (THEME_BG_FLAT) and gold
+ * is the only action colour.
  *
- * ── What the canvas changed, and why it is built this way ──────────────────
- *   - Artwork runs to the panel edges: no margin, no rounded card floating on
- *     black. The registry row therefore places it at the origin at 344 square.
- *   - The title WRAPS to two lines and ellipsises rather than side-scrolling.
- *     The other themes use LV_LABEL_LONG_SCROLL_CIRCULAR, which walks a long
- *     title past the edge forever; the canvas note calls that out specifically.
- *   - Lyrics live in the artwork column's shelf instead of taking the screen, so
- *     the transport never disappears behind a lyric.
- *   - The shelf shows Next-up OR lyrics, never both — see shelfSwapCb().
+ * - The title WRAPS to two lines and ellipsises rather than side-scrolling.
+ *   The other themes use LV_LABEL_LONG_SCROLL_CIRCULAR, which walks a long
+ *   title past the edge forever.
+ * - Lyrics overlay the foot of the artwork when switched on. The clock and the
+ *   transport never overlay it, so a lyric cannot hide a control.
+ * - Next-up sits in the right column's time row.
  *
- * ── Grid (800x480 design space, wrapped in SX/SY/SMIN) ──────────────────────
- *   left column   x   0 .. 344   artwork 344 square at the origin
- *   top clock     y   0 ..  96   time, date, weather over the art (SMIN), while playing
- *   transport     y 268 .. 344   scrim over the art's foot, five buttons (SMIN)
- *   shelf         y 344 .. 480   next-up / lyrics
+ * Grid (800x480 design space; every rectangle comes from plr::compute() in
+ * player_layout_logic.h, which the host tests cover):
+ *   left column   x   0 .. 344
+ *     clock band  y   0 ..  60   time, date, weather (always shown)
+ *     artwork     y  60 .. 396   336 square, lyrics overlay on its foot
+ *     transport   y 396 .. 480   shuffle, prev, play (64), next, repeat
  *   right column  x 370 .. 778
- *   recents grid  y 284 .. 428   auto-sized tiles, left of the volume ring
- *   volume ring   x 630 .. 778   y 252 .. 400, SMIN(148) round (ui_volume_ring.cpp)
+ *     header 18..62, artist 72, title 100..178, album 180, progress 206,
+ *     time row 218 (time, next-up, remaining)
+ *     volume ring y 244 .. 420, 176 round, touch square 236 .. 428
+ *     tile row    y 428 .. 472, battery and sleep in the slots beside the ring
  *
- * CONTRACT (ui_theme.h): a builder MUST assign every player widget global —
+ * CONTRACT (ui_theme.h): a builder MUST assign every player widget global -
  * updateUI() and the line-in/TV handlers dereference them without null checks.
  * Widgets this layout does not show are created and parked off-canvas.
  */
-
 #include "ui_common.h"
 #include "ui_idle.h"
 #include "ui_text_cache.h"
@@ -41,7 +40,7 @@
 #include "amber_icons.h"
 #include "amber.h"
 #include "ui_sleep_button.h"   // the sleep timer, shared with the other players
-#include "clock_screen.h"      // clock_12h, for the shelf clock (#199)
+#include "clock_screen.h"      // clock_12h, weather, for the clock band
 #include "favorites.h"         // favourites feed the recents grid
 #include "recents.h"           // recents ring, shown in the grid
 #include "action_feedback.h"   // START feedback on a tapped tile
@@ -50,15 +49,13 @@
 #include "fav_verify.h"        // verify a tapped favourite, restore the previous
 #include "ui_sonos_adapter.h"  // group member count for the header badge
 #include "config.h"
+#include "player_layout_logic.h"
 #include <time.h>
 #include <ctype.h>
 
 // ── Grid ────────────────────────────────────────────────────────────────────
-#define AP_ART        344                  // artwork column width AND art edge
-#define AP_SHELF_Y    AP_ART               // 344
-#define AP_SHELF_H    (480 - AP_ART)       // 136
-#define AP_SHELF_PAD  20
-
+// The left column and the ring/tile rectangles come from plr::compute(); only the
+// right column's text rows are fixed here.
 #define AP_R          370                  // right column content origin
 #define AP_RIGHT      778
 #define AP_RW         (AP_RIGHT - AP_R)    // 408
@@ -80,48 +77,29 @@
 // space above the artist and 7px below it. Moving up 12 spends some of the
 // former on the latter: clearance goes 7px -> 19px on the 4", 9px -> 24px on
 // the 7", and the pill still keeps an 18px gap.
-// Right column, top to bottom. The transport moved onto the foot of the artwork,
-// so the rows below the progress bar now carry the recents grid and, at the right
-// edge, the volume ring.
+// Right column, top to bottom (unchanged text block), then the ring and tile row.
 //
 //   artist 72 | title 100..178 | album 180 | progress 206 | times 218
-//   ring 252..400 (right) | recents grid 284..428 (left) | bottom band 432..480
+//   ring 244..420 | tile row 428..472
 #define AP_ARTIST_Y   72
 #define AP_TITLE_Y    100
 #define AP_TITLE_H    78
 #define AP_ALBUM_Y    180
 #define AP_PROG_Y     206
 #define AP_TIME_Y     218
-#define AP_RING_Y     252                  // volume ring top (design.md section D)
-#define AP_RING_D     148                  // ring diameter, SMIN
-#define AP_RING_GAP   14                   // clear space between the grid and the ring
-#define AP_GRID_Y     284
-#define AP_GRID_H     144
-#define AP_BAND_Y     432                  // battery / sleep band to the bottom edge
-#define AP_LYR_BTN_W  116                  // Lyrics on/off button in the shelf
-
-// Top clock and transport bar, in ART-SQUARE design units (all through SMIN so they
-// track the square: 344 on the 4", 430 on the 7").
-#define AP_TOPCLK_H   96                   // design.md section A: 96 (4") / 120 (7")
-#define AP_BAR_Y      268
-#define AP_BAR_H      (AP_ART - AP_BAR_Y)  // 76
-
-// ── Recents grid arithmetic (design.md section C) ───────────────────────────
-// W = SX(408) - SMIN(148) - SX(14), H = SY(144), gap = SMIN(6); minW = SX(118);
-// minH = SY(3) + lh(text_14) + max(lh(text_12), lh(icon_16)) + SY(4).
-// cols = clamp((W+gap)/(minW+gap), 1, 4), rows = clamp((H+gap)/(minH+gap), 1, 3),
+// ── Tile row arithmetic ─────────────────────────────────────────────────────
+// W = the tile row's width, H = its height, gap = SMIN(6); minW = SX(118);
+// minH = pad_t + lh(text_14) + max(lh(text_12), lh(icon_16)) + pad_b.
+// cols = clamp((W+gap)/(minW+gap), 1, 4), rows = clamp((H+gap)/(minH+gap), 1, 2),
 // tile_w = (W-(cols-1)*gap)/cols, tile_h = (H-(rows-1)*gap)/rows.
-//   4" (800x480): W 246, H 144, gap 6, minW 118, minH ~41 -> 2 x 3 tiles of 120 x 44.
-//   7" (1024x600): W 319, H 180, gap 7, minW 151, minH ~53 -> 2 x 3 tiles of 156 x 55.
-// RC_MAX_TILES objects are built once (cols <= 4, rows <= 3); the ones beyond
+//   4" (800x480): 408 x 44 -> 1 x 3 tiles of 132 x 44.
+//   7" (1024x600): 522 x 55 -> 1 x 3 tiles of 169 x 55.
+// RC_MAX_TILES objects are built once (cols <= 4, rows <= 2); the ones beyond
 // cols*rows stay parked and hidden.
-#define RC_MAX_TILES  12
-
-static lv_obj_t* ap_shelf_next = nullptr;   // the "NEXT" block
-static lv_obj_t* ap_next_rule  = nullptr;   // the hairline after the NEXT caption
+#define RC_MAX_TILES  8
 static lv_obj_t* ap_lyric_slot = nullptr;   // the lyrics overlay's wrapper
 static lv_obj_t* ap_lyric_cur  = nullptr;   // the current line, auto-fitted
-static lv_timer_t* ap_shelf_timer = nullptr;
+static lv_timer_t* ap_col_timer = nullptr;   // left column tick
 
 // ── The recents grid ────────────────────────────────────────────────────────
 struct ApTile {
@@ -155,45 +133,34 @@ static lv_obj_t*    ap_eq = nullptr;
 static lv_obj_t*    ap_eq_bar[3] = {nullptr, nullptr, nullptr};
 static int32_t      ap_icon_x = 0, ap_icon_y = 0, ap_eq_h = 0;
 
-// ── Clock block (shelf #199 and the top clock) ──────────────────────────────
-// One builder and one paint function, instantiated twice: the big clock in the
-// shelf (shown when amber_shelf_clock is on and the top clock is hidden) and the
-// top clock over the art (shown while music plays). Built unconditionally and
-// parked hidden so a Settings change takes effect on the next 200ms tick.
+// ── Clock band ──────────────────────────────────────────────────────────────
+// Time, date and weather in the band above the artwork. Always shown. One
+// builder and one paint function.
 struct ApClock {
     lv_obj_t* root     = nullptr;
     lv_obj_t* time     = nullptr;
     lv_obj_t* ampm     = nullptr;
     lv_obj_t* date     = nullptr;
-    lv_obj_t* sec      = nullptr;   // seconds fill
-    lv_obj_t* wx       = nullptr;   // the weather column, hidden when stale
+    lv_obj_t* wx       = nullptr;   // the weather row, hidden when stale
     lv_obj_t* wx_icon  = nullptr;
     lv_obj_t* wx_temp  = nullptr;
-    int32_t   sec_w    = 0;         // full width of the seconds groove, px
-    // Repaint caches. Reset by apClockInvalidate() when the block is hidden, and by
-    // ap_screen_deleted(), so a rebuilt or re-shown clock repaints at once.
+    // Repaint caches, reset by ap_screen_deleted() so a rebuilt band repaints at once.
     int       last_min = -2;
     int       last_day = -1;
     int       wx_sig   = -1;
     bool      last_12h = false;
 };
-static ApClock ap_shelf_clk;
-static ApClock ap_top_clk;
+static ApClock ap_clk;
 static void apClockPaint(ApClock& c);
-static void apClockInvalidate(ApClock& c) {
-    c.last_min = -2; c.last_day = -1; c.wx_sig = -1;
-}
-static uint32_t ap_small_stopped_ms = 0;   // millis() when ui_playing went false, 0 = playing
 static String ap_lyric_last;
 
-// Defined below, next to the reasoning for it; used by shelfSwapCb() above it.
+// Defined below, next to the reasoning for it; used by colTick() above it.
 static void spFitLyric(lv_obj_t* lbl, const char* text);
-static bool topClockTick(void);
 
 // ── Group button ────────────────────────────────────────────────────────────
 // The header chip opens the GROUP overlay and wears a badge with the number of
 // speakers in the selected speaker's group. Refreshed about once a second from
-// shelfSwapCb (the count is cheap but not free).
+// colTick (the count is cheap but not free).
 static lv_obj_t* ap_grp_badge     = nullptr;
 static lv_obj_t* ap_grp_badge_lbl = nullptr;
 static uint32_t  ap_grp_badge_ms  = 0;
@@ -222,73 +189,35 @@ static void ev_group_btn(lv_event_t* e) {
     if (!amberShowGroup()) ev_groups(e);
 }
 
-// ── Shelf ownership ─────────────────────────────────────────────────────────
-// The canvas shows Next-up and the lyrics as mutually exclusive occupants of the
-// same shelf (`shelfNext: !s.lyrics`), but nothing in the project broadcasts a
-// "lyrics became visible" event: setLyricsVisible() just toggles the overlay's
-// hidden flag, and updateUI() independently toggles the four lbl_next_* widgets.
-// Polling the overlay's flag is the only way to reconcile the two without
-// reaching into lyrics.cpp or updateUI(), both of which every other theme shares.
-// 200ms is far below the rate either side actually changes.
-static void shelfSwapCb(lv_timer_t*) {
-    if (!ap_shelf_next || !ap_lyric_slot) return;
-
+// ── Left column tick ────────────────────────────────────────────────────────
+// One 200 ms timer for the whole left column: recents grid, group badge, clock
+// band, the lyric refit and the lyrics status pill. Nothing in the project
+// broadcasts a "lyrics became visible" event (setLyricsVisible() toggles the
+// overlay's hidden flag, updateUI() owns the lbl_next_* flags), so the tick polls
+// what it needs; 200 ms is far below the rate any of it changes.
+static void colTick(lv_timer_t*) {
+    if (!ap_lyric_slot) return;
     gridSync();
     grpBadgeRefresh(false);
-    const bool top_shown = topClockTick();
-    // Never two clocks at once: the big shelf clock only shows when the top clock
-    // is hidden (stopped or paused for 2 s). While the top clock shows, the shelf
-    // carries next-up or lyrics.
-    const bool shelf_clock_shown = ap_shelf_clk.root && amber_shelf_clock && !top_shown;
-    // The lyrics toggle shares the shelf's top-right corner with the big clock's
-    // weather column, so it steps aside while that clock is showing.
-    if (btn_lyrics) lv_obj_set_hidden(btn_lyrics, shelf_clock_shown);
-
-    // The clock takes the WHOLE shelf when it is on - it replaces Next-up and
-    // the lyrics both, which is the point of it (#199). Checked before either,
-    // so neither can claim the space back on a later tick.
-    if (shelf_clock_shown) {
-        lv_obj_set_hidden(ap_shelf_clk.root, false);
-        lv_obj_set_hidden(ap_shelf_next,  true);
-        lv_obj_set_hidden(ap_lyric_slot,  true);
-        apClockPaint(ap_shelf_clk);
-        return;
+    apClockPaint(ap_clk);
+    // The status pill shows only while it has text.
+    if (lbl_lyrics_status) {
+        const bool empty = lv_label_get_text(lbl_lyrics_status)[0] == '\0';
+        if (lv_obj_is_hidden(lbl_lyrics_status) != empty) lv_obj_set_hidden(lbl_lyrics_status, empty);
     }
-    if (ap_shelf_clk.root && !lv_obj_is_hidden(ap_shelf_clk.root)) {
-        lv_obj_set_hidden(ap_shelf_clk.root, true);
-        apClockInvalidate(ap_shelf_clk);
-    }
-    lv_obj_set_hidden(ap_lyric_slot, false);
-
-    lv_obj_t* lyr = lv_obj_get_child(ap_lyric_slot, 0);
-    const bool lyrics_showing = lyr && !lv_obj_is_hidden(lyr);
-    if (lyrics_showing) lv_obj_set_hidden(ap_shelf_next, true);
-    else                lv_obj_set_hidden(ap_shelf_next, false);
-
-    // The lyrics status ("Fetching lyrics...") uses the NEXT caption's row, so the
-    // caption and its rule fade out while it shows. Opacity, not the hidden flag:
-    // updateUI() and radio mode own lbl_next_header's hidden flag.
-    if (lbl_lyrics_status && lbl_next_header) {
-        const lv_opa_t opa = lv_label_get_text(lbl_lyrics_status)[0] != '\0' ? LV_OPA_TRANSP : LV_OPA_COVER;
-        if (lv_obj_get_style_opa(lbl_next_header, LV_PART_MAIN) != opa) {   // no redraw per tick
-            lv_obj_set_style_opa(lbl_next_header, opa, 0);
-            if (ap_next_rule) lv_obj_set_style_opa(ap_next_rule, opa, 0);
-        }
-    }
-
     // Refit when the line changes. Compared by content rather than by index so a
     // repeated line (choruses repeat) does not re-measure, and a track change
     // that lands on the same index does.
-    if (!lyrics_showing || !ap_lyric_cur) return;
+    lv_obj_t* lyr = lv_obj_get_child(ap_lyric_slot, 0);
+    if (!lyr || lv_obj_is_hidden(lyr) || !ap_lyric_cur) return;
     const char* cur = lyricsCurrentText();
     if (cur && ap_lyric_last != cur) {
         ap_lyric_last = cur;
         spFitLyric(ap_lyric_cur, cur);
     }
 }
-
-// ── Clock paint (#199) ──────────────────────────────────────────────────────
-// Driven from shelfSwapCb, so it inherits that timer's 200ms rather than adding
+// ── Clock paint ─────────────────────────────────────────────────────────────
+// Driven from colTick, so it inherits that timer's 200ms rather than adding
 // a second one. getLocalTime() is called with a ZERO timeout: this runs on the
 // LVGL task, which is the watchdog-subscribed one, and the blocking form would
 // park the whole UI for its timeout every tick before NTP has synced.
@@ -304,7 +233,6 @@ static void apClockPaint(ApClock& c) {
             c.last_min = -1;
             c.last_day = -1;
         }
-        if (c.sec) lv_obj_set_width(c.sec, 1);
         return;
     }
 
@@ -333,7 +261,7 @@ static void apClockPaint(ApClock& c) {
         c.last_day = t.tm_yday;
         // "%-d" is not portable to newlib, so the zero-padded day stays and the
         // whole string is uppercased in place - same as amberFaceTick().
-        strftime(buf, sizeof(buf), "%A %d %B", &t);
+        strftime(buf, sizeof(buf), "%a %d %b", &t);
         for (char* p = buf; *p; p++) *p = (char)toupper((unsigned char)*p);
         ui_text::setTextIfChanged(c.date, buf);
     }
@@ -348,7 +276,8 @@ static void apClockPaint(ApClock& c) {
         clockRequestWeatherRefresh();
 
         const bool have_wx = clock_weather_enabled && clock_wx_valid;
-        const int sig = have_wx ? 1 + (int)clock_wx_wmo * 1000 + ((int)clock_wx_temp + 200) : 0;
+        const int sig = have_wx ? 1 + (int)clock_wx_wmo * 1000 + ((int)clock_wx_temp + 200) +
+                                      (clock_wx_fahrenheit ? 1000000 : 0) : 0;
         if (sig != c.wx_sig) {
             c.wx_sig = sig;
             lv_obj_set_hidden(c.wx, !have_wx);
@@ -359,22 +288,17 @@ static void apClockPaint(ApClock& c) {
                 // font entirely - pairing the two renders a tofu box. It also
                 // keeps the player's sky icon identical to the Amber screensaver.
                 ui_text::setTextIfChanged(c.wx_icon, amberSky(clock_wx_wmo));
-                // Bare degree, no C/F suffix: clock_wx_temp is already in the unit
-                // the user picked (Open-Meteo is queried with it), and the Amber
-                // face prints "18°" the same way.
-                ui_text::setTextFmtIfChanged(c.wx_temp, "%d°", clock_wx_temp);
+                // clock_wx_temp is already in the unit the user picked (Open-Meteo
+                // is queried with it); the suffix names that unit.
+                ui_text::setTextFmtIfChanged(c.wx_temp, "%d°%c", clock_wx_temp,
+                                             clock_wx_fahrenheit ? 'F' : 'C');
             }
         }
     }
 
-    // +1 so the bar is full on :59 rather than one step short of the minute.
-    if (c.sec) {
-        const int32_t w = c.sec_w * (t.tm_sec + 1) / 60;
-        lv_obj_set_width(c.sec, w > 1 ? w : 1);
-    }
 }
 
-// ── Recents grid ────────────────────────────────────────────────────────────
+// ── Tile grid ───────────────────────────────────────────────────────────────
 // Repainted only when the recents ring or the favourites list changed, so the
 // 200ms tick costs two integer compares. Text and ids are copied under each
 // module's lock; a busy lock leaves the version cache stale and retries next tick.
@@ -568,50 +492,16 @@ static void tileTapCb(lv_event_t* e) {
     }
 }
 
-// ── Top clock (artwork top) ─────────────────────────────────────────────────
-// Time, date and weather over the art, same widgets and paint code as the shelf
-// clock (apClockPaint). Shown while music plays, independent of the Settings
-// toggle. Once playback has been stopped or paused for 2s it hides: the shelf
-// clock (when enabled) or the screensaver covers that state. The 2s grace is the
-// same debounce checkClockTrigger() uses, and for the same reason: Sonos reports
-// isPlaying=false for ~300-500ms between HLS tracks, which would otherwise blink
-// the clock on every track change. Returns whether the top clock is visible.
-#define AP_STRIP_GRACE_MS 2000
-static bool topClockTick(void) {
-    lv_obj_t* root = ap_top_clk.root;
-    if (!root) return false;
-
-    bool show = true;
-    if (ui_playing) {
-        ap_small_stopped_ms = 0;
-    } else if (lv_obj_is_hidden(root)) {
-        // The grace only delays HIDING, so a fresh build with nothing playing
-        // never flashes the clock.
-        show = false;
-    } else {
-        if (ap_small_stopped_ms == 0) ap_small_stopped_ms = millis() | 1u;   // 0 means "playing"
-        if (millis() - ap_small_stopped_ms >= AP_STRIP_GRACE_MS) show = false;
-    }
-    if (lv_obj_is_hidden(root) == show) lv_obj_set_hidden(root, !show);
-    if (!show) {
-        apClockInvalidate(ap_top_clk);   // not painted while hidden: repaint when it returns
-        return false;
-    }
-    apClockPaint(ap_top_clk);
-    return true;
-}
-
-// Geometry for one clock instance, all in pixels (already scaled by the caller).
+// Geometry for the clock band, in pixels (already scaled by the caller).
 struct ApClockGeo {
     int32_t x, y, w, h;
-    int32_t pad_hor, pad_top, pad_row, sec_bottom;
-    bool    scrim;      // translucent AMB_BG ground (top clock over the art)
+    int32_t pad_hor, pad_top;
 };
 
-// Builds one clock into `c`. Laid out with FLEX rather than fixed rows: the type
-// is large and font_text_48 does not scale at the same rate as SY() between the
-// two panels, so letting LVGL stack the rows keeps the digits and their box
-// together on both. Not clickable: a tap falls through to the art or shelf.
+// Builds the clock band into `c`. Laid out with FLEX rather than fixed rows: the
+// type does not scale at the same rate as SY() between the two panels, so letting
+// LVGL stack the rows keeps the digits and their box together on both. Not
+// clickable. Always visible: colTick() paints it.
 static void apClockBuild(lv_obj_t* parent, ApClock& c, const ApClockGeo& g) {
     c = ApClock();
     c.root = lv_obj_create(parent);
@@ -623,15 +513,10 @@ static void apClockBuild(lv_obj_t* parent, ApClock& c, const ApClockGeo& g) {
     lv_obj_set_style_pad_left(c.root, g.pad_hor, 0);
     lv_obj_set_style_pad_right(c.root, g.pad_hor, 0);
     lv_obj_set_style_pad_top(c.root, g.pad_top, 0);
-    if (g.scrim) {
-        lv_obj_set_style_bg_color(c.root, AMB_BG, 0);
-        lv_obj_set_style_bg_opa(c.root, LV_OPA_70, 0);
-    }
-    // Two columns: time + date on the left, weather on the right, pushed apart.
+    // Two blocks: time + date on the left, weather on the right, pushed apart.
     lv_obj_set_flex_flow(c.root, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(c.root, LV_FLEX_ALIGN_SPACE_BETWEEN,
-                          LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-    lv_obj_set_hidden(c.root, true);   // shelfSwapCb owns visibility
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
     lv_obj_t* left = lv_obj_create(c.root);
     lv_obj_remove_style_all(left);
@@ -641,7 +526,7 @@ static void apClockBuild(lv_obj_t* parent, ApClock& c, const ApClockGeo& g) {
     lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(left, LV_FLEX_ALIGN_START,
                           LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-    lv_obj_set_style_pad_row(left, g.pad_row, 0);
+    lv_obj_set_style_pad_row(left, SMIN(1), 0);
 
     // Time + AM/PM on one baseline. A row container rather than absolute
     // positions because the digits change width ("9:05" vs "12:45") and the
@@ -649,28 +534,25 @@ static void apClockBuild(lv_obj_t* parent, ApClock& c, const ApClockGeo& g) {
     lv_obj_t* row = lv_obj_create(left);
     lv_obj_remove_style_all(row);
     lv_obj_set_width(row, LV_SIZE_CONTENT);
-    lv_obj_set_height(row, lv_font_get_line_height(&font_text_48));
+    lv_obj_set_height(row, lv_font_get_line_height(&font_text_32));
     lv_obj_set_scrollable(row, false);
     lv_obj_set_clickable(row, false);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     // Cross-axis END puts the small meridiem on the big digits' baseline.
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START,
                           LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    lv_obj_set_style_pad_column(row, SX(8), 0);
+    lv_obj_set_style_pad_column(row, SMIN(6), 0);
 
-    c.time = ambLabel(row, &font_text_48, AMB_TEXT_HI, "--:--");
-    // Tightened: at 48px Montserrat's default tracking makes a 5-glyph time read
-    // as five separate numbers rather than one reading.
+    c.time = ambLabel(row, &font_text_32, AMB_TEXT_HI, "--:--");
     lv_obj_set_style_text_letter_space(c.time, -1, 0);
 
     c.ampm = ambCaption(row, AMB_TEXT3, "", 2);
-    // Lifted off the baseline so it sits with the digits' lower half.
-    lv_obj_set_style_pad_bottom(c.ampm, SY(10), 0);
+    lv_obj_set_style_pad_bottom(c.ampm, SMIN(4), 0);
 
-    // "SUNDAY 05 OCTOBER" - same formatting as the Amber screensaver face.
+    // "WED 08 DEC"
     c.date = ambCaption(left, AMB_TEXT3, "", 3);
 
-    // ── Weather, right column ───────────────────────────────────────────
+    // ── Weather, right block ────────────────────────────────────────────────
     // DISPLAY ONLY. clock_wx_* is filled by clockBgTask / clockRequestWeatherRefresh;
     // this block never starts a network call itself. Hidden outright when there is
     // nothing real to show: a slot reading "--°" looks broken.
@@ -679,29 +561,14 @@ static void apClockBuild(lv_obj_t* parent, ApClock& c, const ApClockGeo& g) {
     lv_obj_set_size(c.wx, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_scrollable(c.wx, false);
     lv_obj_set_clickable(c.wx, false);
-    lv_obj_set_flex_flow(c.wx, LV_FLEX_FLOW_COLUMN);
-    // Cross-axis END right-aligns the icon over the temperature.
+    lv_obj_set_flex_flow(c.wx, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(c.wx, LV_FLEX_ALIGN_START,
-                          LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    lv_obj_set_style_pad_row(c.wx, SY(2), 0);
-    lv_obj_set_style_pad_top(c.wx, SY(4), 0);
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(c.wx, SMIN(6), 0);
     lv_obj_set_hidden(c.wx, true);
 
     c.wx_icon = ambLabel(c.wx, &font_icon_wx_32, AMB_TEXT2, "");
     c.wx_temp = ambLabel(c.wx, &font_text_20,    AMB_TEXT,  "");
-
-    // Seconds, as a hairline that fills across the minute (from the Amber face).
-    // IGNORE_LAYOUT keeps both out of the flex row so they hold the bottom edge.
-    // X offset 0: lv_obj_align() resolves against the parent's CONTENT area, which
-    // the horizontal padding has already inset.
-    c.sec_w = g.w - 2 * g.pad_hor;
-    lv_obj_t* groove = ambRect(c.root, 1, 1, AMB_LINE);
-    lv_obj_set_size(groove, c.sec_w, 1);
-    lv_obj_add_flag(groove, LV_OBJ_FLAG_IGNORE_LAYOUT);
-    lv_obj_align(groove, LV_ALIGN_BOTTOM_LEFT, 0, -g.sec_bottom);
-    c.sec = ambRect(c.root, 1, 1, AMB_ACCENT);
-    lv_obj_add_flag(c.sec, LV_OBJ_FLAG_IGNORE_LAYOUT);
-    lv_obj_align(c.sec, LV_ALIGN_BOTTOM_LEFT, 0, -g.sec_bottom);
 }
 
 // ── Fitting the lyric to its box ────────────────────────────────────────────
@@ -742,7 +609,7 @@ static void spFitLyric(lv_obj_t* lbl, const char* text) {
 // The timer outlives no screen: themeSet() deletes the old scr_main wholesale,
 // so it has to be torn down with it or it fires on freed widgets.
 static void ap_screen_deleted(lv_event_t*) {
-    if (ap_shelf_timer) { lv_timer_delete(ap_shelf_timer); ap_shelf_timer = nullptr; }
+    if (ap_col_timer) { lv_timer_delete(ap_col_timer); ap_col_timer = nullptr; }
     memset(ap_tile, 0, sizeof(ap_tile));
     ap_grid_slots = 0;
     ap_grid_empty = nullptr;
@@ -755,18 +622,14 @@ static void ap_screen_deleted(lv_event_t*) {
     ap_hl_was_busy = false;
     ap_eq = nullptr;
     ap_eq_bar[0] = ap_eq_bar[1] = ap_eq_bar[2] = nullptr;
-    ap_shelf_next = nullptr;
-    ap_next_rule  = nullptr;
     ap_lyric_slot = nullptr;
     ap_lyric_cur  = nullptr;
-    ap_shelf_clk = ApClock();
-    ap_top_clk = ApClock();
+    ap_clk = ApClock();
     wifiBadgeDeleted();
     ap_grp_badge = nullptr;
     ap_grp_badge_lbl = nullptr;
     ap_grp_badge_ms = 0;
     ap_grp_badge_n = -1;
-    ap_small_stopped_ms = 0;
     ap_lyric_last = "";
 }
 
@@ -859,6 +722,10 @@ void amberRestoreTrackLabels(void) {
 
 // ── Builder ─────────────────────────────────────────────────────────────────
 void buildAmberPlayer() {
+    const plr::Layout L = plr::compute(DISPLAY_WIDTH, DISPLAY_HEIGHT,
+                                       lv_font_get_line_height(&font_text_14));
+    const int art_cx = L.art.x + L.art.w / 2, art_cy = L.art.y + L.art.h / 2;
+
     scr_main = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(scr_main, AMB_BG, 0);
     lv_obj_set_style_pad_all(scr_main, 0, 0);
@@ -889,15 +756,17 @@ void buildAmberPlayer() {
     panel_right = mkLayer();
 
     // ── Left column ground ──────────────────────────────────────────────────
-    lv_obj_t* col = ambRect(panel_art, AP_ART, 480, AMB_BG_ART);
+    lv_obj_t* col = ambRect(panel_art, 1, 1, AMB_BG_ART);
+    lv_obj_set_size(col, L.col_w, DISPLAY_HEIGHT);
     lv_obj_set_pos(col, 0, 0);
-    lv_obj_t* col_edge = ambRect(panel_art, 1, 480, AMB_LINE);
-    lv_obj_set_pos(col_edge, SX(AP_ART), 0);
+    lv_obj_t* col_edge = ambRect(panel_art, 1, 1, AMB_LINE);
+    lv_obj_set_size(col_edge, 1, DISPLAY_HEIGHT);
+    lv_obj_set_pos(col_edge, L.col_w, 0);
 
-    // ── Artwork, edge to edge ───────────────────────────────────────────────
+    // ── Artwork, under the clock band ───────────────────────────────────────
     img_album = lv_image_create(panel_art);
-    lv_obj_set_size(img_album, SMIN(AP_ART), SMIN(AP_ART));
-    lv_obj_set_pos(img_album, 0, 0);
+    lv_obj_set_size(img_album, L.art.w, L.art.h);
+    lv_obj_set_pos(img_album, L.art.x, L.art.y);
     lv_obj_set_style_radius(img_album, 0, 0);
     lv_obj_set_style_shadow_width(img_album, 0, 0);
     lv_obj_set_style_border_width(img_album, 0, 0);
@@ -906,7 +775,7 @@ void buildAmberPlayer() {
     lv_label_set_text(art_placeholder, AMB_IC_MUSIC);
     lv_obj_set_style_text_font(art_placeholder, &font_icon_32, 0);
     lv_obj_set_style_text_color(art_placeholder, AMB_TEXT3, 0);
-    lv_obj_set_pos(art_placeholder, SX(AP_ART / 2 - 16), SY(AP_ART / 2 - 16));
+    lv_obj_set_pos(art_placeholder, art_cx - SX(16), art_cy - SY(16));
 
     // Mode heroes (line-in / TV), centred on the artwork square.
     struct { lv_obj_t** icon; lv_obj_t** sub; const char* glyph; const char* text; } modes[] = {
@@ -918,7 +787,7 @@ void buildAmberPlayer() {
         lv_label_set_text(*m.icon, m.glyph);
         lv_obj_set_style_text_font(*m.icon, &lv_font_mdi_80, 0);
         lv_obj_set_style_text_color(*m.icon, AMB_ACCENT, 0);
-        lv_obj_set_pos(*m.icon, SX(AP_ART / 2 - 40), SY(AP_ART / 2 - 60));
+        lv_obj_set_pos(*m.icon, art_cx - SX(40), art_cy - SY(60));
         lv_obj_set_hidden(*m.icon, true);
 
         *m.sub = lv_label_create(panel_art);
@@ -926,111 +795,45 @@ void buildAmberPlayer() {
         lv_obj_set_style_text_font(*m.sub, &font_text_14, 0);
         lv_obj_set_style_text_color(*m.sub, AMB_TEXT3, 0);
         lv_obj_set_style_text_letter_space(*m.sub, 3, 0);
-        lv_obj_set_pos(*m.sub, SX(AP_ART / 2 - 44), SY(AP_ART / 2 + 40));
+        lv_obj_set_pos(*m.sub, art_cx - SX(44), art_cy + SY(40));
         lv_obj_set_hidden(*m.sub, true);
     }
 
-    // ── Shelf: the divider, then Next-up and lyrics stacked in the same box ──
-    lv_obj_t* shelf_rule = ambRect(panel_art, AP_ART, 1, AMB_LINE);
-    lv_obj_set_pos(shelf_rule, 0, SY(AP_SHELF_Y));
-
-    ap_shelf_next = lv_obj_create(panel_art);
-    lv_obj_remove_style_all(ap_shelf_next);
-    lv_obj_set_size(ap_shelf_next, SX(AP_ART), SY(AP_SHELF_H));
-    lv_obj_set_pos(ap_shelf_next, 0, SY(AP_SHELF_Y));
-    lv_obj_set_scrollable(ap_shelf_next, false);
-
-    const int shelf_w = AP_ART - AP_SHELF_PAD * 2;   // 304
-
-    // The top strip of the shelf carries the Lyrics on/off button on the right, so
-    // the caption rides higher and its rule stops short of the button.
-    lbl_next_header = ambCaption(ap_shelf_next, AMB_TEXT3, "NEXT", 3);
-    lv_obj_set_pos(lbl_next_header, SX(AP_SHELF_PAD), SY(14));
-
-    ap_next_rule = ambRect(ap_shelf_next, shelf_w - 52 - 124, 1, AMB_LINE);
-    lv_obj_set_pos(ap_next_rule, SX(AP_SHELF_PAD + 52), SY(20));
-
-    // Height bounded and scrolling, for the same two reasons as the track
-    // labels above: DOT with an unbounded height wraps instead of truncating,
-    // and a next-track title long enough to need it is worth reading.
-    lbl_next_title = lv_label_create(ap_shelf_next);
-    lv_label_set_text(lbl_next_title, "");
-    lv_obj_set_pos(lbl_next_title, SX(AP_SHELF_PAD), SY(44));
-    lv_obj_set_size(lbl_next_title, SX(shelf_w), lv_font_get_line_height(&font_text_16));
-    lv_label_set_long_mode(lbl_next_title, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    lv_obj_set_style_text_font(lbl_next_title, &font_text_16, 0);
-    lv_obj_set_style_text_color(lbl_next_title, AMB_TEXT2, 0);
-
-    lbl_next_artist = lv_label_create(ap_shelf_next);
-    lv_label_set_text(lbl_next_artist, "");
-    lv_obj_set_pos(lbl_next_artist, SX(AP_SHELF_PAD), SY(70));
-    lv_obj_set_size(lbl_next_artist, SX(shelf_w), lv_font_get_line_height(&font_text_12));
-    lv_label_set_long_mode(lbl_next_artist, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    lv_obj_set_style_text_font(lbl_next_artist, &font_text_12, 0);
-    lv_obj_set_style_text_color(lbl_next_artist, AMB_TEXT3, 0);
-
-    // The canvas shows a 40px thumbnail of the next track here. There is no
-    // second decoded bitmap to point it at — the art task decodes only the
-    // current track — so it stays parked, as it is on Ambient and Immersive.
-    img_next_album = lv_image_create(ap_shelf_next);
-    lv_obj_set_size(img_next_album, SMIN(40), SMIN(40));
-    park(img_next_album);
-
-    // Lyrics occupy the same shelf. createLyricsOverlay() bottom-aligns itself
-    // inside its parent, so a positioned wrapper places it without touching
-    // lyrics.cpp.
+    // ── Lyrics overlay on the foot of the artwork ───────────────────────────
+    // createLyricsOverlay() bottom-aligns itself inside its parent, so a
+    // positioned wrapper places it without touching lyrics.cpp. The overlay is
+    // hidden whenever lyrics are off, so the scrim only exists while lyrics show.
     ap_lyric_slot = lv_obj_create(panel_art);
     lv_obj_remove_style_all(ap_lyric_slot);
-    lv_obj_set_size(ap_lyric_slot, SX(AP_ART), SY(AP_SHELF_H));
-    lv_obj_set_pos(ap_lyric_slot, 0, SY(AP_SHELF_Y));
+    lv_obj_set_size(ap_lyric_slot, L.scrim.w, L.scrim.h);
+    lv_obj_set_pos(ap_lyric_slot, L.scrim.x, L.scrim.y);
     lv_obj_set_scrollable(ap_lyric_slot, false);
     lv_obj_set_clickable(ap_lyric_slot, false);
     createLyricsOverlay(ap_lyric_slot);
     if (lv_obj_t* lyr = lv_obj_get_child(ap_lyric_slot, 0)) {
-        // Flatten the overlay's own dark gradient: the shelf already has a
-        // surface, and here the lyrics are not sitting over artwork.
-        lv_obj_set_style_bg_opa(lyr, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_bg_grad_opa(lyr, LV_OPA_TRANSP, 0);
+        const int pad = SMIN(8);
+        lv_obj_set_style_bg_color(lyr, AMB_BG, 0);
+        lv_obj_set_style_bg_opa(lyr, LV_OPA_80, 0);
+        lv_obj_set_style_bg_grad_opa(lyr, LV_OPA_80, 0);
         lv_obj_set_style_radius(lyr, 0, 0);
         lv_obj_set_style_pad_all(lyr, 0, 0);
-        lv_obj_set_size(lyr, SX(AP_ART), SY(AP_SHELF_H - 44));
-        // Pin it to the top of the slot. createLyricsOverlay() bottom-aligns with
-        // a -30 offset, which for a 122-tall block in a 136-tall slot put its top
-        // edge 16px ABOVE the slot — so the first row was clipped by the shelf's
-        // own boundary before anything else got a say.
-        lv_obj_align(lyr, LV_ALIGN_TOP_LEFT, 0, SY(38));   // below the Lyrics on/off strip
-        lv_obj_set_style_pad_left(lyr, SX(AP_SHELF_PAD), 0);
-        lv_obj_set_style_pad_right(lyr, SX(AP_SHELF_PAD), 0);
-        lv_obj_set_style_pad_row(lyr, SY(4), 0);
+        lv_obj_set_size(lyr, L.scrim.w, L.scrim.h);
+        // Pin it to the top of the slot (createLyricsOverlay() bottom-aligns).
+        lv_obj_align(lyr, LV_ALIGN_TOP_LEFT, 0, 0);
+        lv_obj_set_style_pad_top(lyr, pad, 0);
+        lv_obj_set_style_pad_left(lyr, pad, 0);
+        lv_obj_set_style_pad_right(lyr, pad, 0);
+        lv_obj_set_style_pad_row(lyr, SMIN(4), 0);
 
-        // Children are prev / current / next, in creation order. The canvas sets
-        // the current line at 21/600 with the neighbours at 13.
-        //
-        // ── Long lines ──────────────────────────────────────────────────────
+        // Children are prev / current / next, in creation order.
         // The shared overlay uses LV_LABEL_LONG_SCROLL_CIRCULAR, which side-
-        // scrolls anything too wide. For a lyric that is exactly wrong: the line
-        // is only on screen for a few seconds, so a scroll means you are reading
-        // a moving target and the end arrives after the line has already changed.
-        //
-        // LONG_DOT wraps within the label's width and ellipsises once it runs out
-        // of HEIGHT, so a normal line sits still, a long one takes the second row,
-        // and a pathological one truncates rather than animating. The current line
-        // gets two rows; the neighbours get one each, which is all the shelf has.
-        //
-        // ── Two lines, not three ────────────────────────────────────────────
-        // The PREVIOUS line is hidden. The shelf is 136 tall and the overlay
-        // bottom-aligns inside it, so with three lines the block grew upward and
-        // the previous line's descenders were clipped by the shelf's top edge —
-        // which is the row of half-characters showing above the current lyric.
-        // It is also the least useful of the three: it has already been sung.
-        // Ambient hides it for the same reason.
-        //
-        // The current line is PURE WHITE rather than AMB_TEXT (#F5F1EA). Against
-        // #0E0D0C at 20px this is the one string on the panel worth the extra
-        // contrast, and the neighbours sit a tier down so the eye lands on it.
-        // The current line gets a 56px box (rows[] below): two rows of font_text_20,
-        // and more rows when spFitLyric() steps the font down for a long line.
-        // The next line gets one 18px row. LONG_DOT stays as a backstop only.
+        // scrolls anything too wide. For a lyric that is wrong: the line is only
+        // on screen for a few seconds. LONG_DOT wraps within the label's width and
+        // ellipsises once it runs out of HEIGHT. The current line gets a 56 unit
+        // box (two rows of font_text_20; spFitLyric() steps the font down for a
+        // long line), the next line one 18 unit row. The PREVIOUS line is hidden:
+        // it has been sung, and the scrim has no height for it.
+        // The current line is pure white, the neighbour a tier down.
         const lv_font_t* fonts[3] = { &font_text_12, &font_text_20, &font_text_12 };
         const lv_color_t cols[3]  = { AMB_TEXT3, AMB_TEXT_HI, AMB_TEXT2 };
         const int        rows[3]  = { 0,             56,            18 };
@@ -1040,29 +843,21 @@ void buildAmberPlayer() {
             if (i == 0) { lv_obj_set_hidden(l, true); continue; }
             lv_obj_set_style_text_font(l, fonts[i], 0);
             lv_obj_set_style_text_color(l, cols[i], 0);
-            lv_obj_set_size(l, SX(shelf_w), SY(rows[i]));
+            lv_obj_set_size(l, L.scrim.w - 2 * pad, SMIN(rows[i]));
             lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
             lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_LEFT, 0);
         }
         ap_lyric_cur = lv_obj_get_child(lyr, 1);
     }
 
-    // ── Shelf clock (#199) ──────────────────────────────────────────────────
-    // Same box as the other two shelf occupants; geometry unchanged by the
-    // refactor into apClockBuild().
-    apClockBuild(panel_art, ap_shelf_clk,
-                 { 0, SY(AP_SHELF_Y), SX(AP_ART), SY(AP_SHELF_H),
-                   SX(AP_SHELF_PAD), SY(14), SY(2), SY(16), false });
-
-    // ── Lyrics on/off ───────────────────────────────────────────────────────
-    // Moved here from the header, where it was an "LRC" indicator. It is a real
-    // toggle now: gold when lyrics are on, muted when off, with the same setting
-    // (and NVS key) as Settings > General > Show synced lyrics. Created after the
-    // shelf occupants so it sits above them and keeps its taps.
+    // ── Lyrics on/off chip, on the art's top-right corner ───────────────────
+    // A real toggle: gold when lyrics are on, muted when off, with the same
+    // setting (and NVS key) as Settings > General > Show synced lyrics. Created
+    // after the scrim so it keeps its taps.
     {
         lv_obj_t* lb = lv_button_create(panel_art);
-        lv_obj_set_size(lb, SX(AP_LYR_BTN_W), SY(28));
-        lv_obj_set_pos(lb, SX(AP_ART - AP_SHELF_PAD - AP_LYR_BTN_W), SY(AP_SHELF_Y + 8));
+        lv_obj_set_size(lb, L.chip.w, L.chip.h);
+        lv_obj_set_pos(lb, L.chip.x, L.chip.y);
         lv_obj_set_style_radius(lb, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(lb, AMB_CARD, 0);
         pressFade(lb);
@@ -1070,58 +865,53 @@ void buildAmberPlayer() {
         lv_obj_set_style_border_width(lb, 1, 0);
         lv_obj_set_style_shadow_width(lb, 0, 0);
         lv_obj_set_style_pad_all(lb, 0, 0);
-        lv_obj_set_ext_click_area(lb, SMIN(6));
+        lv_obj_set_ext_click_area(lb, L.btn_ext);
         lv_obj_add_event_cb(lb, ev_lyrics_toggle, LV_EVENT_CLICKED, NULL);
         lv_obj_t* ll = lv_label_create(lb);            // child 0: updateLyricsStatus() colours it
-        lv_label_set_text(ll, "Lyrics on/off");
+        lv_label_set_text(ll, "Lyrics");
         lv_obj_set_style_text_font(ll, &font_text_12, 0);
         lv_obj_set_style_text_color(ll, AMB_TEXT3, 0);
         lv_obj_center(ll);
         btn_lyrics = lb;
     }
 
+    // Status pill left of the chip ("Fetching lyrics..."). A translucent ground
+    // over the art; colTick() hides it while the text is empty.
     lbl_lyrics_status = lv_label_create(panel_art);
     lv_label_set_text(lbl_lyrics_status, "");
-    // On the NEXT caption's row (shelfSwapCb fades the caption while this shows),
-    // bounded so a long message stops short of the Lyrics on/off button.
-    lv_obj_set_pos(lbl_lyrics_status, SX(AP_SHELF_PAD), SY(AP_SHELF_Y + 14));
-    lv_obj_set_size(lbl_lyrics_status, SX(AP_ART - AP_SHELF_PAD * 2 - AP_LYR_BTN_W - 8),
-                    lv_font_get_line_height(&font_text_12));
+    lv_obj_set_pos(lbl_lyrics_status, L.status.x, L.status.y);
+    lv_obj_set_size(lbl_lyrics_status, L.status.w, L.status.h);
     lv_label_set_long_mode(lbl_lyrics_status, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_color(lbl_lyrics_status, AMB_TEXT3, 0);
     lv_obj_set_style_text_font(lbl_lyrics_status, &font_text_12, 0);
+    lv_obj_set_style_bg_color(lbl_lyrics_status, AMB_BG, 0);
+    lv_obj_set_style_bg_opa(lbl_lyrics_status, LV_OPA_70, 0);
+    lv_obj_set_style_radius(lbl_lyrics_status, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_left(lbl_lyrics_status, SMIN(12), 0);
+    lv_obj_set_style_pad_right(lbl_lyrics_status, SMIN(12), 0);
+    lv_obj_set_style_pad_top(lbl_lyrics_status, (L.status.h - lv_font_get_line_height(&font_text_12)) / 2, 0);
+    lv_obj_set_hidden(lbl_lyrics_status, true);
 
-    // ── Transport bar over the artwork's foot ───────────────────────────────
-    // A translucent scrim (not clickable, so taps in the gaps still reach
-    // img_album's handler) with the five buttons on it. Everything is in ART-SQUARE
-    // units through SMIN, see design.md section B for the arithmetic:
-    //   shuffle 36 @16 | prev 44 @74 | play 64 @140 | next 44 @226 | repeat 36 @292
-    lv_obj_t* scrim = lv_obj_create(panel_art);
-    lv_obj_remove_style_all(scrim);
-    lv_obj_set_size(scrim, SMIN(AP_ART), SMIN(AP_BAR_H));
-    lv_obj_set_pos(scrim, 0, SMIN(AP_BAR_Y));
-    lv_obj_set_style_bg_color(scrim, AMB_BG, 0);
-    lv_obj_set_style_bg_opa(scrim, LV_OPA_70, 0);
-    lv_obj_set_scrollable(scrim, false);
-    lv_obj_set_clickable(scrim, false);
-
-    // roundBtn() positions through SX/SY; the bar is in SMIN space, so reposition.
-    auto barBtn = [&](const char* icon, const lv_font_t* font, int x, int y, int d,
+    // ── Transport row under the artwork ─────────────────────────────────────
+    // Five buttons from plr::compute(); the row never overlaps the art.
+    auto rowBtn = [&](const char* icon, const lv_font_t* font, int i,
                       lv_event_cb_t cb, lv_color_t col) {
-        lv_obj_t* b = roundBtn(panel_art, icon, font, 0, 0, d, cb, false, col);
-        lv_obj_set_pos(b, SMIN(x), SMIN(y));
-        lv_obj_set_ext_click_area(b, SMIN(6));
+        lv_obj_t* b = roundBtn(panel_art, icon, font, 0, 0, 1, cb, false, col);
+        lv_obj_set_size(b, L.btn[i].w, L.btn[i].h);
+        lv_obj_set_pos(b, L.btn[i].x, L.btn[i].y);
+        lv_obj_set_ext_click_area(b, L.btn_ext);
         return b;
     };
     // Shuffle/repeat are muted by default: updateUI() lights them when actually on.
-    btn_shuffle = barBtn(AMB_IC_SHUFFLE, &font_icon_24, 16,  288, 36, ev_shuffle, AMB_TEXT3);
-    btn_prev    = barBtn(AMB_IC_PREV,    &font_icon_32, 74,  284, 44, ev_prev,    AMB_TEXT);
-    btn_next    = barBtn(AMB_IC_NEXT,    &font_icon_32, 226, 284, 44, ev_next,    AMB_TEXT);
-    btn_repeat  = barBtn(AMB_IC_REPEAT,  &font_icon_24, 292, 288, 36, ev_repeat,  AMB_TEXT3);
+    btn_shuffle = rowBtn(AMB_IC_SHUFFLE, &font_icon_24, 0, ev_shuffle, AMB_TEXT3);
+    btn_prev    = rowBtn(AMB_IC_PREV,    &font_icon_32, 1, ev_prev,    AMB_TEXT);
+    btn_next    = rowBtn(AMB_IC_NEXT,    &font_icon_32, 3, ev_next,    AMB_TEXT);
+    btn_repeat  = rowBtn(AMB_IC_REPEAT,  &font_icon_24, 4, ev_repeat,  AMB_TEXT3);
 
     btn_play = lv_button_create(panel_art);
-    lv_obj_set_size(btn_play, SMIN(64), SMIN(64));
-    lv_obj_set_pos(btn_play, SMIN(140), SMIN(274));
+    lv_obj_set_size(btn_play, L.btn[plr::BTN_PLAY].w, L.btn[plr::BTN_PLAY].h);
+    lv_obj_set_pos(btn_play, L.btn[plr::BTN_PLAY].x, L.btn[plr::BTN_PLAY].y);
+    lv_obj_set_ext_click_area(btn_play, L.btn_ext);
     lv_obj_set_style_bg_color(btn_play, AMB_ACCENT, 0);
     lv_obj_set_style_bg_color(btn_play, AMB_ACCENT_HI, LV_STATE_PRESSED);
     lv_obj_set_style_radius(btn_play, LV_RADIUS_CIRCLE, 0);
@@ -1139,18 +929,12 @@ void buildAmberPlayer() {
     transportUiRegister(btn_next);
     transportUiRegister(btn_shuffle);
     transportUiRegister(btn_repeat);
-    // ── Top clock: time, date, weather over the artwork ─────────────────────
-    // Created after the transport so it draws over the art. Not clickable: a tap
-    // falls through to img_album (ev_album_tap), because lv_obj_hit_test() skips
-    // non-clickable objects. topClockTick() owns visibility. A file static rather
-    // than a mode-handler global, so radio, line-in and TV mode, which hide named
-    // widgets only, leave it alone. Design.md section A: SMIN(344) x SMIN(96).
-    apClockBuild(panel_art, ap_top_clk,
-                 { 0, 0, SMIN(AP_ART), SMIN(AP_TOPCLK_H),
-                   SMIN(20), SMIN(8), SMIN(2), SMIN(6), true });
 
-    ap_shelf_timer = lv_timer_create(shelfSwapCb, 200, nullptr);
-    ui_idle::attach(&ap_shelf_timer);   // paused while dimmed or on the clock screen
+    // ── Clock band: time, date, weather above the artwork ───────────────────
+    apClockBuild(panel_art, ap_clk, { L.band.x, L.band.y, L.band.w, L.band.h, SMIN(12), SMIN(3) });
+
+    ap_col_timer = lv_timer_create(colTick, 200, nullptr);
+    ui_idle::attach(&ap_col_timer);   // paused while dimmed or on the clock screen
 
     // ── Right column header ─────────────────────────────────────────────────
     lv_obj_t* pill = lv_button_create(panel_right);
@@ -1200,7 +984,7 @@ void buildAmberPlayer() {
     lv_obj_t* grp = roundBtn(panel_right, AMB_IC_GROUPS, &font_icon_24,
                              grp_x, AP_HEAD_Y, chip, ev_group_btn, true, AMB_TEXT2);
     lv_obj_set_ext_click_area(grp, 8);
-    // Count badge on the chip's top-right (design.md section C). Not clickable, so
+    // Count badge on the chip's top-right. Not clickable, so
     // the tap reaches the button.
     ap_grp_badge = lv_obj_create(panel_right);
     lv_obj_remove_style_all(ap_grp_badge);
@@ -1291,12 +1075,42 @@ void buildAmberPlayer() {
     lv_obj_set_style_text_color(lbl_time_remaining, AMB_TEXT3, 0);
     lv_obj_set_style_text_font(lbl_time_remaining, &font_text_14, 0);
 
-    // ── Recents grid (design.md section C) ──────────────────────────────────
+    // ── Next-up, in the time row between elapsed and remaining ──────────────
+    // lbl_next_artist and img_next_album stay parked: updateUI() writes them and
+    // there is no height left to show them.
+    {
+        const int cap_w = SX(50);
+        lbl_next_header = ambCaption(panel_right, AMB_TEXT3, "NEXT", 3);
+        lv_obj_set_pos(lbl_next_header, L.next_up.x, L.next_up.y + 1);
+
+        // Height bounded and scrolling: DOT with an unbounded height wraps instead
+        // of truncating, and a next-track title long enough to need it is worth reading.
+        lbl_next_title = lv_label_create(panel_right);
+        lv_label_set_text(lbl_next_title, "");
+        lv_obj_set_pos(lbl_next_title, L.next_up.x + cap_w, L.next_up.y);
+        lv_obj_set_size(lbl_next_title, L.next_up.w - cap_w, L.next_up.h);
+        lv_label_set_long_mode(lbl_next_title, LV_LABEL_LONG_SCROLL_CIRCULAR);
+        lv_obj_set_style_text_font(lbl_next_title, &font_text_14, 0);
+        lv_obj_set_style_text_color(lbl_next_title, AMB_TEXT2, 0);
+
+        lbl_next_artist = lv_label_create(panel_right);
+        lv_label_set_text(lbl_next_artist, "");
+        lv_obj_set_size(lbl_next_artist, SX(100), lv_font_get_line_height(&font_text_12));
+        lv_obj_set_style_text_font(lbl_next_artist, &font_text_12, 0);
+        lv_obj_set_style_text_color(lbl_next_artist, AMB_TEXT3, 0);
+        park(lbl_next_artist);
+
+        img_next_album = lv_image_create(panel_right);
+        lv_obj_set_size(img_next_album, SMIN(40), SMIN(40));
+        park(img_next_album);
+    }
+
+    // ── Tile row ────────────────────────────────────────────────────────────────────────────────────────────
     // Tiles are sized once, here, from the live pixel area: how many fit follows
     // from the fonts' line heights, with no per-panel branch. Taps start the item
     // off the UI thread; feedbackBegin() runs only when a task was started.
     {
-        const int32_t W = SX(408) - SMIN(AP_RING_D) - SX(AP_RING_GAP), H = SY(AP_GRID_H), gap = SMIN(6);
+        const int32_t W = L.tiles.w, H = L.tiles.h, gap = SMIN(6);
         const int32_t lh14 = lv_font_get_line_height(&font_text_14);
         const int32_t lh12 = lv_font_get_line_height(&font_text_12);
         const int32_t lhic = lv_font_get_line_height(&font_icon_16);
@@ -1306,7 +1120,7 @@ void buildAmberPlayer() {
         int32_t cols = (W + gap) / (minW + gap);
         int32_t rows = (H + gap) / (minH + gap);
         if (cols < 1) cols = 1; else if (cols > 4) cols = 4;
-        if (rows < 1) rows = 1; else if (rows > 3) rows = 3;
+        if (rows < 1) rows = 1; else if (rows > 2) rows = 2;
         const int32_t tile_w = (W - (cols - 1) * gap) / cols;
         const int32_t tile_h = (H - (rows - 1) * gap) / rows;
         const int32_t title_h = (tile_h < SY(62)) ? lh14 : 2 * lh14;
@@ -1319,8 +1133,8 @@ void buildAmberPlayer() {
             lv_obj_t* c = lv_button_create(panel_right);
             lv_obj_set_size(c, tile_w, tile_h);
             if (i < ap_grid_slots) {
-                lv_obj_set_pos(c, SX(AP_R) + (i % cols) * (tile_w + gap),
-                                  SY(AP_GRID_Y) + (i / cols) * (tile_h + gap));
+                lv_obj_set_pos(c, L.tiles.x + (i % cols) * (tile_w + gap),
+                                  L.tiles.y + (i / cols) * (tile_h + gap));
             } else {
                 park(c);
             }
@@ -1399,7 +1213,7 @@ void buildAmberPlayer() {
 
         ap_grid_empty = lv_label_create(panel_right);
         lv_obj_set_size(ap_grid_empty, W, lh12);
-        lv_obj_set_pos(ap_grid_empty, SX(AP_R), SY(AP_GRID_Y) + (H - lh12) / 2);
+        lv_obj_set_pos(ap_grid_empty, L.tiles.x, L.tiles.y + (H - lh12) / 2);
         lv_label_set_long_mode(ap_grid_empty, LV_LABEL_LONG_DOT);
         lv_obj_set_style_text_align(ap_grid_empty, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_font(ap_grid_empty, &font_text_12, 0);
@@ -1414,41 +1228,32 @@ void buildAmberPlayer() {
     // them without a null check; they stay hidden and off-canvas, and nothing
     // touches them.
     btn_mute = roundBtn(panel_right, AMB_IC_VOL, &font_icon_24,
-                        AP_R, AP_RING_Y, 28, ev_mute, false, AMB_TEXT3);   // label child 0
+                        AP_R, AP_TIME_Y, 28, ev_mute, false, AMB_TEXT3);   // label child 0
     park(btn_mute);
-    slider_vol = amberSlider(panel_right, AP_R, AP_RING_Y, AP_RW, AMB_TEXT_BRIGHT, ev_vol_slider);
+    slider_vol = amberSlider(panel_right, AP_R, AP_TIME_Y, AP_RW, AMB_TEXT_BRIGHT, ev_vol_slider);
     park(slider_vol);
-    volumeRingCreate(panel_right, SX(AP_RIGHT), SY(AP_RING_Y));
+    volumeRingCreate(panel_right, L.ring.x, L.ring.y, L.ring.w, L.arc_w);
 
-    // ── Bottom row: battery and sleep timer (issues #165, #173) ─────────────
-    // The band under the grid and ring - from AP_BAND_Y (432) to the bottom edge, 58px on the 4" and 72 on the 7" - was
-    // empty. Laid out like the time row: one thing on each edge of the column.
-    //
-    //   left   the selected speaker's battery, under the speaker icon. Hidden
-    //          for a speaker without one.
+    // ── Battery and sleep timer, in the slots beside the ring (issues #165, #173) ─
+    //   left   the selected speaker's battery. Hidden for a speaker without one.
     //   right  the sleep timer: "Sleep", or the minutes left in gold.
-    //
-    // Each is aligned to its own edge rather than flexed apart, so the sleep
-    // button does not jump left when there is no battery to show.
+    // Each is aligned to the outer edge of its slot, centred on the ring.
     {
-        const int band_y = AP_BAND_Y;
-        const int band_h = 480 - band_y;
-        lv_obj_t* row = lv_obj_create(panel_right);
-        lv_obj_remove_style_all(row);
-        lv_obj_set_pos(row, SX(AP_R), SY(band_y));
-        lv_obj_set_size(row, SX(AP_RW), SY(band_h));
-        lv_obj_set_scrollable(row, false);
-        lv_obj_set_clickable(row, false);
-
-        lv_obj_t* bat = batteryBadgeCreate(row, BATTERY_BADGE_CURRENT);
+        auto slot = [&](const plr::Rect& r) {
+            lv_obj_t* o = lv_obj_create(panel_right);
+            lv_obj_remove_style_all(o);
+            lv_obj_set_pos(o, r.x, r.y);
+            lv_obj_set_size(o, r.w, r.h);
+            lv_obj_set_scrollable(o, false);
+            lv_obj_set_clickable(o, false);
+            return o;
+        };
+        lv_obj_t* bat = batteryBadgeCreate(slot(L.slot_l), BATTERY_BADGE_CURRENT);
         lv_obj_align(bat, LV_ALIGN_LEFT_MID, 0, 0);
-
-        // The small clock sat centred here until it moved to the artwork's
-        // top-left corner (see the chip in the left column above).
 
         // Shared with Classic and Immersive (ui_sleep_button.cpp): one
         // implementation of the countdown, its colours and its tap target.
-        lv_obj_align(sleepButtonCreate(row, SLEEP_BTN_PILL), LV_ALIGN_RIGHT_MID, 0, 0);
+        lv_obj_align(sleepButtonCreate(slot(L.slot_r), SLEEP_BTN_PILL), LV_ALIGN_RIGHT_MID, 0, 0);
     }
 
     // ── Overlays ────────────────────────────────────────────────────────────

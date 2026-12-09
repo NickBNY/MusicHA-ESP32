@@ -390,10 +390,11 @@ bool uiOffloadStart(const char* name, uint32_t stack, void (*work)(void*), void 
 // wifiBadgeDeleted() runs when that screen is deleted and clears the timer and statics.
 lv_obj_t* wifiBadgeCreate(lv_obj_t* parent);
 void wifiBadgeDeleted(void);
-// Amber player volume ring (src/screens/ui_volume_ring.cpp). x_right / y_top are the ring's
-// right edge and top in panel pixels (already scaled). Everything it owns is deleted with
+// Amber player volume ring (src/screens/ui_volume_ring.cpp). x_left / y_top / d are the ring's
+// left edge, top and diameter in panel pixels (already scaled); arc_w is its thickness.
+// The touch square extends 8 design units past the ring. Everything it owns is deleted with
 // the returned object, which lives as long as `parent`'s screen.
-lv_obj_t* volumeRingCreate(lv_obj_t* parent, int x_right, int y_top);
+lv_obj_t* volumeRingCreate(lv_obj_t* parent, int x_left, int y_top, int d, int arc_w);
 // Speaker scan (plus group refresh when with_groups) on its own task; done(count)
 // runs on the LVGL task. False if a scan is already running or the task failed.
 bool speakerScanBusy();

@@ -12,6 +12,7 @@
 #include "config.h"
 #include "lyrics.h"
 #include "amber.h"
+#include "player_layout_logic.h"
 
 // ── Registry ────────────────────────────────────────────────────────────────
 //                                                                   art:  size   x                     y
@@ -24,11 +25,12 @@ const ThemeDef THEMES[] = {
       "Full-bleed colour, oversized title and large lyrics",
       THEME_BG_AMBIENT_SOLID, 112,      32,                24,                buildImmersivePlayer },
 
-    // Edge-to-edge artwork column, so the art is positioned at the origin rather
-    // than inset. Flat ground: this theme never tints from the artwork.
+    // Artwork square under the clock band, inset in the left column; the geometry
+    // comes from plr:: so the builder and this row agree. Flat ground: this theme
+    // never tints from the artwork.
     { "Amber",
       "Flat panel, artwork column, controls always visible",
-      THEME_BG_FLAT,          344,      0,                 0,                 buildAmberPlayer },
+      THEME_BG_FLAT,          plr::ART_SIZE_D, plr::ART_X_D, plr::ART_Y_D,    buildAmberPlayer },
 };
 const uint8_t THEME_COUNT = (uint8_t)(sizeof(THEMES) / sizeof(THEMES[0]));
 

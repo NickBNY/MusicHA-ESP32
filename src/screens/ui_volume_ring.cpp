@@ -1,5 +1,5 @@
 /**
- * Amber volume ring (design.md sections D, E and G).
+ * Amber volume ring.
  *
  * A display-only lv_arc carries the level. Touch is handled by a transparent
  * square on top: lv_arc's own hit testing cannot give a dead zone at the bottom
@@ -30,13 +30,11 @@
 namespace {
 
 // Design units, all scaled through SMIN so the ring stays round on both panels.
-constexpr int RING_D     = 148;
-constexpr int ARC_W      = 14;
-constexpr int SPIN_W     = 4;
-constexpr int DOT_D      = 18;
+// The ring diameter and thickness come from the caller (pixels).
+constexpr int SPIN_W     = 5;
+constexpr int DOT_EXTRA  = 2;    // glow dot is this much wider than the ring
 constexpr int MUTE_D     = 32;
-constexpr int MUTE_DROP  = 52;   // mute centre below the ring centre
-constexpr int HIT_PAD    = 10;   // the touch square extends this far past the ring
+constexpr int HIT_PAD    = 8;    // the touch square extends this far past the ring
 constexpr int SLOP_IN    = 6;
 constexpr int CENTRE_GAP = 6;
 constexpr int SPIN_SPAN  = 40;   // degrees lit by the pending spinner
@@ -405,19 +403,19 @@ lv_obj_t* arcLayer(lv_obj_t* parent, int32_t d, int32_t pad, int32_t width) {
 
 }  // namespace
 
-lv_obj_t* volumeRingCreate(lv_obj_t* parent, int x_right, int y_top) {
+lv_obj_t* volumeRingCreate(lv_obj_t* parent, int x_left, int y_top, int d, int arc_w) {
     resetRing();
-    R.d    = SMIN(RING_D);
-    R.arcw = SMIN(ARC_W);
+    R.d    = d;
+    R.arcw = arc_w;
     R.pad  = SMIN(HIT_PAD);
-    R.dot_d = SMIN(DOT_D);
+    R.dot_d = arc_w + SMIN(DOT_EXTRA);
     const int32_t side = R.d + 2 * R.pad;
 
     // The root is the touch square: everything below sits inside it.
     R.root = lv_obj_create(parent);
     lv_obj_remove_style_all(R.root);
     lv_obj_set_size(R.root, side, side);
-    lv_obj_set_pos(R.root, x_right - R.d - R.pad, y_top - R.pad);
+    lv_obj_set_pos(R.root, x_left - R.pad, y_top - R.pad);
     R.base_x = lv_obj_get_x(R.root);
     lv_obj_set_scrollable(R.root, false);
     lv_obj_add_event_cb(R.root, touchCb, LV_EVENT_PRESSED, nullptr);
@@ -485,7 +483,8 @@ lv_obj_t* volumeRingCreate(lv_obj_t* parent, int x_right, int y_top) {
     // Mute, in the bottom gap of the ring.
     R.mute = lv_button_create(R.root);
     lv_obj_set_size(R.mute, SMIN(MUTE_D), SMIN(MUTE_D));
-    lv_obj_align(R.mute, LV_ALIGN_CENTER, 0, SMIN(MUTE_DROP));
+    const int32_t mute_drop = R.d * 8 / 25;   // mute centre below the ring centre
+    lv_obj_align(R.mute, LV_ALIGN_CENTER, 0, mute_drop);
     lv_obj_set_style_radius(R.mute, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(R.mute, AMB_CARD, 0);
     lv_obj_set_style_bg_color(R.mute, AMB_RAISED, LV_STATE_PRESSED);
