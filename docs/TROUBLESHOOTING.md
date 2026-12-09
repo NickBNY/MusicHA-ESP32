@@ -536,6 +536,53 @@ What helps the report:
 
 ---
 
+## Losing the Sonos speaker
+
+**Status: unproven.** The link handling below is covered by host tests only. Nobody has run it on a unit yet, so it is not known whether the disconnects stop. Capture the lines listed at the end of this section from a unit before drawing any conclusion.
+
+### States
+
+The panel tracks one link state for the speaker it sends commands to (the group coordinator when the selected speaker is in a group).
+
+| State | Trigger | What you see |
+|---|---|---|
+| OK | The speaker answered with any HTTP code (200, 403, 500 and 503 all count as an answer). | Nothing. |
+| Slow | One transport failure (a failed connect or a read timeout). | Nothing. Title, art and time stay on screen. |
+| Reconnecting | Two or more transport failures in a row. | Settings > General shows "Speaker: reconnecting N s" while the network is OK. Title, art and time stay on screen. |
+| Lost | At least 3 failures spread over at least 12 s, and a probe of `/xml/device_description.xml` (a different request than the control call) also failed after the first failure. | "Device Not Connected", as before. Settings > General shows "Speaker: lost N s". |
+
+Not counted as failures: a local error (HTTPClient -8, or a request that was never sent), failures while Wi-Fi is down, failures while the radio is busy with album art, lyrics or a clock photo, and failures in the 8 s after a Wi-Fi join. These only delay the next background attempt. A probe or control call that gets any answer returns the link to OK at once and triggers a re-read of the speaker state.
+
+### Back-off
+
+Background retries wait 1, 2, 4, 8, 15 and 30 s after the 1st to 6th failure in a row, and stay at 30 s. A speaker that is switched off therefore costs at most about 2 requests a minute, down from one attempt every 2 s. Calls you start by touching the panel are never held back. After a Wi-Fi join the cached speaker is checked at 1, 2 and 4 s before the panel falls back to a scan. When a probe fails, the panel asks the other speakers for the topology (at most once a minute) in case the speaker has a new IP address.
+
+### Supervisor
+
+A silent speaker while the router still answers its gateway check no longer cycles Wi-Fi and no longer restarts the panel. The supervisor stops at "resolve speakers" and "restart Sonos tasks". Wi-Fi cycle and restart remain for a router that does not answer, a stuck network mutex and a stalled polling task.
+
+### Decisions not taken
+
+- No keep-alive connection pool. Reference clients (SoCo, Home Assistant) open one connection per call, an older build of this firmware saw -1 errors with persistent connections, and an open connection lets the speaker send a FIN or RST at any time outside the network mutex. Unsolicited inbound traffic of that kind is what overflows the ESP32-C6 receive buffer (see `config.h`).
+- Sonos events stay off by default. The limit is the C6 receive buffer against unsolicited NOTIFY bursts, not heap, and subscribing to volume alone would not reduce connection loss.
+- No mDNS or SSDP NOTIFY listener. Both need multicast receive on the same buffer, which has not been validated over ESP-Hosted. A changed speaker IP is found through the topology of the other speakers and the existing SSDP search.
+
+### Requirements on the Sonos side
+
+UPnP control must be enabled in the Sonos app (Account, Privacy and Security, UPnP). With it off, control calls fail with 403. The panel and the speakers need to reach each other on TCP 1400, 1443, 3400, 3401 and 3500 and UDP 1900 and 1901 (the ports Sonos lists in its firewall support page). Speakers on a different VLAN or behind client isolation fail in the same way as a lost link.
+
+### What to capture from a unit
+
+- Boot lines: `[WIFI]`, `[SONOS] Verifying cached device`, `[SONOS] Deferred discovery`, `[REBOOT]` history and the `[COREDUMP]` block.
+- Link lines, always on, one per state change: `[LINK] <ip> <old>-><new> fails=<n> span=<ms> code=<c> probe=<ok|fail|none> ignored=<n>`, `[LINK] probe <ip> code=<c>`, `[LINK] recovered after <ms>`, `[LINK] probe failed - asking other speakers for the topology`, `[LINK] post-join retry saved a scan`, and `[SONOS] cached speaker answered on attempt <n>` or `silent after <n> attempts`.
+- `[SONOS] Device disconnected`, `[SOAP] HTTP error`, `[SYNC]` and `[SUP]` lines. `[SUP]` prints only with `DEBUG_DMA_TELEMETRY=1`; the `supervisor_state` entity shows the same without it.
+- With `DEBUG_DMA_TELEMETRY=1`, the `[PERF] link state:... losses:... recoveries:... probe_fails:... resolves:... ignored:...` line next to `[PERF] DMA`.
+- Home Assistant debug entities: `speaker_link`, `link_age`, `link_losses`, `link_reconnects`, `link_probe_fails`, `link_resolves`, plus `wifi_reconnects`, `unexpected_reboots`, `supervisor_actions`, `dma_min` and, on a telemetry build, `soap_per_min`.
+- Settings > General, Device card: the network line shows the speaker link while the network itself is OK.
+- Compare losses per hour before and after on the same network. Capture one episode with the speaker powered off for 10 minutes. Expected: no Wi-Fi cycle and no restart.
+
+---
+
 ## The panel's own battery
 
 The battery levels SonosESP shows belong to **Sonos portables** (Move, Roam),
