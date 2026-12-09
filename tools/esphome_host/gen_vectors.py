@@ -13,6 +13,7 @@ rerun leaves the files unchanged:
     test/test_noise_crypto/vectors.h
     test/test_esphome_noise/golden.h
     test/test_esphome_proto/commands.h
+    test/test_esphome_session/golden.h
 """
 import hashlib
 import hmac
@@ -290,7 +291,129 @@ def gen_commands():
     write("test/test_esphome_proto/commands.h", "".join(out))
 
 
+
+# ---------------------------------------------------------------------------
+# test_esphome_session/golden.h
+# ---------------------------------------------------------------------------
+def varint(n):
+    out = b""
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out += bytes([b | 0x80])
+        else:
+            return out + bytes([b])
+def plain_frame(mtype, payload):
+    return b"\x00" + varint(len(payload)) + varint(mtype) + payload
+def gen_session():
+    out = [HEADER, "// Entity builders and a Noise client stream for the session tests.\n"
+                   "// Plaintext frames are serialised by aioesphomeapi's api_pb2; the Noise\n"
+                   "// frames come from noiseprotocol with fixed ephemeral keys.\n\n"]
+    def put(name, mtype, msg):
+        out.append(carray(name, plain_frame(mtype, msg.SerializeToString())))
+    put("b_list_media_player", 63, api_pb2.ListEntitiesMediaPlayerResponse(
+        object_id="sonos", key=0x26667275, name="Sonos", icon="mdi:speaker-wireless",
+        supports_pause=True, feature_flags=22029))
+    put("b_list_select_speaker", 52, api_pb2.ListEntitiesSelectResponse(
+        object_id="speaker_select", key=0x40276E33, name="Speaker", icon="mdi:speaker-multiple",
+        options=["Kitchen", "Living Room", "K\u00fcche"]))
+    put("b_list_select_none", 52, api_pb2.ListEntitiesSelectResponse(
+        object_id="favorite_select", key=0xBF83DDB8, name="Favorite", icon="mdi:star",
+        options=["None"]))
+    put("b_list_number_volume", 49, api_pb2.ListEntitiesNumberResponse(
+        object_id="volume_set", key=0xDBFAFDD6, name="Volume", icon="mdi:volume-high",
+        min_value=0.0, max_value=100.0, step=1.0, unit_of_measurement="%",
+        mode=api_pb2.NUMBER_MODE_SLIDER))
+    put("b_list_button_play", 61, api_pb2.ListEntitiesButtonResponse(
+        object_id="play", key=0x4AE0223F, name="Play", icon="mdi:play"))
+    put("b_list_button_restart", 61, api_pb2.ListEntitiesButtonResponse(
+        object_id="restart", key=0x47BA7052, name="Restart panel", device_class="restart",
+        entity_category=api_pb2.ENTITY_CATEGORY_CONFIG))
+    put("b_list_text_source", 18, api_pb2.ListEntitiesTextSensorResponse(
+        object_id="source", key=0x8439099E, name="Source", icon="mdi:playlist-music"))
+    put("b_list_text_room", 18, api_pb2.ListEntitiesTextSensorResponse(
+        object_id="room_name_1", key=0x50E96DEA, name="Room 1",
+        entity_category=api_pb2.ENTITY_CATEGORY_DIAGNOSTIC))
+    put("b_state_mp_playing", 64, api_pb2.MediaPlayerStateResponse(
+        key=0x26667275, state=api_pb2.MEDIA_PLAYER_STATE_PLAYING, volume=0.35, muted=True))
+    put("b_state_mp_idle", 64, api_pb2.MediaPlayerStateResponse(
+        key=0x26667275, state=api_pb2.MEDIA_PLAYER_STATE_IDLE, volume=0.0, muted=False))
+    put("b_state_mp_off", 64, api_pb2.MediaPlayerStateResponse(
+        key=0x26667275, state=api_pb2.MEDIA_PLAYER_STATE_OFF, volume=1.0))
+    put("b_state_select", 53, api_pb2.SelectStateResponse(key=0x40276E33, state="Living Room"))
+    put("b_state_select_missing", 53, api_pb2.SelectStateResponse(key=0x40276E33, missing_state=True))
+    put("b_state_number", 50, api_pb2.NumberStateResponse(key=0xDBFAFDD6, state=42.0))
+    put("b_state_number_zero", 50, api_pb2.NumberStateResponse(key=0xDBFAFDD6, state=0.0))
+    put("b_state_number_missing", 50, api_pb2.NumberStateResponse(key=0xDBFAFDD6, missing_state=True))
+    # Noise client stream.
+    psk = bytes(range(1, 33))
+    wrong_psk = bytes(range(101, 133))
+    init_e = bytes(range(0x40, 0x60))
+    resp_e = bytes(range(0xA0, 0xC0))
+    name, mac = "sonosesp-ddeeff", "AA:BB:CC:DD:EE:FF"
+    ini = new_conn(True, psk, init_e)
+    res = new_conn(False, psk, resp_e)
+    msg1 = ini.write_message()
+    res.read_message(msg1)
+    msg2 = res.write_message()
+    ini.read_message(msg2)
+    out.append(carray("s_psk", psk))
+    out.append(carray("s_eph", resp_e))
+    out.append(carray("s_client_hello", frame(b"")))
+    out.append(carray("s_server_hello", frame(b"\x01" + name.encode() + b"\x00" + mac.encode() + b"\x00")))
+    out.append(carray("s_msg1", frame(b"\x00" + msg1)))
+    out.append(carray("s_msg2", frame(b"\x00" + msg2)))
+    bad = new_conn(True, wrong_psk, init_e)
+    out.append(carray("s_bad_msg1", frame(b"\x00" + bad.write_message())))
+    out.append(carray("s_mac_failure", frame(b"\x01Handshake MAC failure")))
+    out.append(carray("s_reject", b"\x01\x00\x13\x01Bad indicator byte"))
+    VOL, R1, R2 = 0xDBFAFDD6, 0xF357A1A1, 0xF357A1A2
+    SPK, FAV = 0x40276E33, 0xBF83DDB8
+    PLAY, PAUSE, NEXT, RESTART = 0x4AE0223F, 0xB85523E5, 0x3A94474A, 0x47BA7052
+    SONOS = 0x26667275
+    stream = [
+        (1, api_pb2.HelloRequest(client_info="aioesphomeapi", api_version_major=1, api_version_minor=10)),
+        (7, api_pb2.PingRequest()),
+        (11, api_pb2.ListEntitiesRequest()),
+        (20, api_pb2.SubscribeStatesRequest()),
+        (51, api_pb2.NumberCommandRequest(key=VOL, state=42.0)),
+        (51, api_pb2.NumberCommandRequest(key=R1, state=30.0)),
+        (51, api_pb2.NumberCommandRequest(key=R2, state=30.0)),
+        (54, api_pb2.SelectCommandRequest(key=SPK, state="Kitchen")),
+        (54, api_pb2.SelectCommandRequest(key=FAV, state="Jazz")),
+        (54, api_pb2.SelectCommandRequest(key=FAV, state="Nope")),
+        (62, api_pb2.ButtonCommandRequest(key=PLAY)),
+        (62, api_pb2.ButtonCommandRequest(key=PAUSE)),
+        (62, api_pb2.ButtonCommandRequest(key=NEXT)),
+        (62, api_pb2.ButtonCommandRequest(key=RESTART)),
+        (65, api_pb2.MediaPlayerCommandRequest(key=SONOS, has_command=True, command=0)),
+        (65, api_pb2.MediaPlayerCommandRequest(key=SONOS, has_volume=True, volume=0.35)),
+        (65, api_pb2.MediaPlayerCommandRequest(key=SONOS, has_media_url=True,
+                                              media_url="http://192.168.1.5:8123/a.mp3",
+                                              has_announcement=True, announcement=False)),
+        (65, api_pb2.MediaPlayerCommandRequest(key=SONOS, has_media_url=True,
+                                              media_url="http://192.168.1.5:8123/a.mp3",
+                                              has_announcement=True, announcement=True)),
+        (33, api_pb2.SwitchCommandRequest(key=1, state=True)),
+        (51, api_pb2.NumberCommandRequest(key=VOL, state=float("nan"))),
+        (51, api_pb2.NumberCommandRequest(key=VOL, state=101.0)),
+    ]
+    stream += [(51, api_pb2.NumberCommandRequest(key=VOL, state=float(10 + i))) for i in range(12)]
+    for i, (t, m) in enumerate(stream):
+        out.append(carray("s_c2s_%d" % i, transport_frame(ini.encrypt, t, m.SerializeToString())))
+    out.append("struct SBlob { const uint8_t* p; size_t n; };\n")
+    out.append("static const SBlob s_c2s[] = {\n" + "".join(
+        "    {s_c2s_%d, s_c2s_%d_len},\n" % (i, i) for i in range(len(stream))) + "};\n")
+    out.append("static const int s_c2s_count = %d;\n" % len(stream))
+    # Replies to frames 0 (Hello) and 1 (Ping), in the order the session sends them.
+    hello_resp = api_pb2.HelloResponse(api_version_major=1, api_version_minor=10,
+                                       server_info="SonosESP 2.4.0", name=name).SerializeToString()
+    out.append(carray("s_s2c_hello", transport_frame(res.encrypt, 2, hello_resp)))
+    out.append(carray("s_s2c_ping", transport_frame(res.encrypt, 8, b"")))
+    write("test/test_esphome_session/golden.h", "".join(out))
 if __name__ == "__main__":
     gen_crypto()
     gen_golden()
     gen_commands()
+    gen_session()

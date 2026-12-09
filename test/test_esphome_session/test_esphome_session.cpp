@@ -11,7 +11,7 @@
 #include <unity.h>
 #include <string.h>
 #include "esphome_session.h"
-
+#include "golden.h"
 using namespace esphome;
 
 // ---------------------------------------------------------------------------
@@ -126,10 +126,33 @@ void tearDown(void) {}
 // Entity table
 // ---------------------------------------------------------------------------
 
+// Ids a plaintext session lists, in order (the first 6, then source and
+// connection state, which were appended later).
+static int listedIds(bool debug, int* ids) {
+    int n = 0;
+    for (int id = 0; id < E_COUNT; id++)
+        if (listed(id, Flags{debug, false, false})) ids[n++] = id;
+    return n;
+}
 void test_entity_counts(void) {
-    TEST_ASSERT_EQUAL_INT(6, entityCount(false));
-    TEST_ASSERT_EQUAL_INT(42, entityCount(true));
-    TEST_ASSERT_EQUAL_INT(42, (int)E_COUNT);
+    TEST_ASSERT_EQUAL_INT(8, entityCount(false));
+    TEST_ASSERT_EQUAL_INT(46, entityCount(true));
+    TEST_ASSERT_EQUAL_INT(72, (int)E_COUNT);
+    // Control: 26 more with restart (1 media player, 3 selects, 9 numbers, 8 room names, 5 buttons), 25 without.
+    int with = 0, without = 0;
+    for (int id = 0; id < E_COUNT; id++) {
+        with += listed(id, Flags{false, true, true});
+        without += listed(id, Flags{false, true, false});
+    }
+    TEST_ASSERT_EQUAL_INT(8 + 26, with);
+    TEST_ASSERT_EQUAL_INT(8 + 25, without);
+    TEST_ASSERT_TRUE(listed(E_SONOS, Flags{false, true, false}));
+    TEST_ASSERT_FALSE(listed(E_SONOS, Flags{true, false, true}));
+    TEST_ASSERT_FALSE(listed(E_RESTART, Flags{true, true, false}));
+    TEST_ASSERT_FALSE(listed(E_HA_CMD_DROPPED, Flags{false, true, true}));
+    TEST_ASSERT_TRUE(listed(E_HA_CMD_DROPPED, Flags{true, false, false}));
+    TEST_ASSERT_FALSE(listed(-1, Flags{true, true, true}));
+    TEST_ASSERT_FALSE(listed(E_COUNT, Flags{true, true, true}));
 }
 
 void test_entity_keys_unique_and_fnv1(void) {
@@ -161,7 +184,7 @@ void test_entity_keys_match_design(void) {
 }
 
 void test_entity_categories(void) {
-    for (int i = 0; i < E_COUNT; i++) {
+    for (int i = 0; i <= E_PSRAM_MIN; i++) {
         bool primary = i == E_NOW_PLAYING || i == E_PLAYING || i == E_SPEAKER || i == E_VOLUME;
         TEST_ASSERT_EQUAL_UINT8(primary ? CAT_NONE : CAT_DIAGNOSTIC, kEntities[i].category);
     }
@@ -197,9 +220,24 @@ void test_value_of_telemetry_entities(void) {
     TEST_ASSERT_EQUAL_FLOAT(5000.0f, valueOf(g_snap, E_PSRAM_MIN).num);
     TEST_ASSERT_FALSE(valueOf(g_snap, E_PSRAM_MIN).missing);
 }
-void test_valid_mask_is_64_bit(void) {
-    // Ids 32..35 sit above bit 31: they must set, clear and read back independently.
+void test_valid_mask_is_96_bit(void) {
+    // Ids above bit 31 and above bit 63 must set, clear and read back independently.
     HaSnapshot s;
+    s.clear();
+    for (int id = 0; id < 96; id++) {
+        TEST_ASSERT_FALSE(s.isValid(id));
+        s.setValid(id, true);
+        for (int o = 0; o < 96; o++) TEST_ASSERT_EQUAL(o <= id, s.isValid(o));
+    }
+    for (int id = 0; id < 96; id++) {
+        s.setValid(id, false);
+        TEST_ASSERT_FALSE(s.isValid(id));
+    }
+    s.setValid(96, true);   // out of range: ignored
+    s.setValid(-1, true);
+    TEST_ASSERT_FALSE(s.isValid(96));
+    TEST_ASSERT_FALSE(s.isValid(-1));
+    TEST_ASSERT_TRUE(E_COUNT <= 96);
     s.clear();
     for (int id = E_FLUSHES_MIN; id <= E_PSRAM_MIN; id++) {
         TEST_ASSERT_TRUE(valueOf(s, id).missing);
@@ -220,6 +258,15 @@ void test_new_entities_keep_existing_ids(void) {
     TEST_ASSERT_EQUAL_STRING("soap_per_min", kEntities[E_SOAP_MIN].object_id);
     TEST_ASSERT_EQUAL_STRING("dma_min", kEntities[E_DMA_MIN].object_id);
     TEST_ASSERT_EQUAL_STRING("psram_min", kEntities[E_PSRAM_MIN].object_id);
+    TEST_ASSERT_EQUAL_INT(35, (int)E_PSRAM_MIN);
+    TEST_ASSERT_EQUAL_INT(36, (int)E_SPEAKER_LINK);
+    TEST_ASSERT_EQUAL_INT(41, (int)E_LINK_RESOLVES);
+    TEST_ASSERT_EQUAL_INT(42, (int)E_SOURCE);
+    // Only the display names of speaker and volume changed.
+    TEST_ASSERT_EQUAL_STRING("speaker", kEntities[E_SPEAKER].object_id);
+    TEST_ASSERT_EQUAL_STRING("Current speaker", kEntities[E_SPEAKER].name);
+    TEST_ASSERT_EQUAL_STRING("volume", kEntities[E_VOLUME].object_id);
+    TEST_ASSERT_EQUAL_STRING("Volume level", kEntities[E_VOLUME].name);
 }
 // ---------------------------------------------------------------------------
 // Push rules, fake clock
@@ -475,21 +522,23 @@ void test_session_full_flow_basic(void) {
     TEST_ASSERT_EQUAL_UINT32(MSG_DEVICE_INFO_RESP, g_frames[0].type);
 
     sendMsg(MSG_LIST_ENTITIES_REQ);
-    TEST_ASSERT_EQUAL_INT(7, collect());
-    for (int i = 0; i < 6; i++) {
-        uint32_t want = kEntities[i].kind == KIND_TEXT     ? MSG_LIST_TEXT
-                        : kEntities[i].kind == KIND_BINARY ? MSG_LIST_BINARY
-                                                           : MSG_LIST_SENSOR;
+    int ids[E_COUNT];
+    int n = listedIds(false, ids);
+    TEST_ASSERT_EQUAL_INT(8, n);
+    TEST_ASSERT_EQUAL_INT(n + 1, collect());
+    for (int i = 0; i < n; i++) {
+        uint32_t want = kEntities[ids[i]].kind == KIND_TEXT     ? MSG_LIST_TEXT
+                        : kEntities[ids[i]].kind == KIND_BINARY ? MSG_LIST_BINARY
+                                                                : MSG_LIST_SENSOR;
         TEST_ASSERT_EQUAL_UINT32(want, g_frames[i].type);
-        TEST_ASSERT_EQUAL_HEX32(entityKey(i), keyOf(g_frames[i]));
+        TEST_ASSERT_EQUAL_HEX32(entityKey(ids[i]), keyOf(g_frames[i]));
     }
-    TEST_ASSERT_EQUAL_UINT32(MSG_LIST_DONE, g_frames[6].type);
-
+    TEST_ASSERT_EQUAL_UINT32(MSG_LIST_DONE, g_frames[n].type);
     TEST_ASSERT_FALSE(g_s.subscribed());
     sendMsg(MSG_SUBSCRIBE_STATES);
     TEST_ASSERT_TRUE(g_s.subscribed());
-    TEST_ASSERT_EQUAL_INT(6, collect());
-    for (int i = 0; i < 6; i++) TEST_ASSERT_EQUAL_HEX32(entityKey(i), keyOf(g_frames[i]));
+    TEST_ASSERT_EQUAL_INT(n, collect());
+    for (int i = 0; i < n; i++) TEST_ASSERT_EQUAL_HEX32(entityKey(ids[i]), keyOf(g_frames[i]));
 
     sendMsg(MSG_PING_REQ);
     TEST_ASSERT_EQUAL_INT(1, collect());
@@ -511,12 +560,16 @@ void test_session_debug_lists_all(void) {
     collect();
     sendMsg(MSG_LIST_ENTITIES_REQ);
     // More than one TX buffer of entity messages: produced in several rounds.
-    TEST_ASSERT_EQUAL_INT(E_COUNT + 1, collect());
-    for (int i = 0; i < E_COUNT; i++) TEST_ASSERT_EQUAL_HEX32(entityKey(i), keyOf(g_frames[i]));
-    TEST_ASSERT_EQUAL_UINT32(MSG_LIST_DONE, g_frames[E_COUNT].type);
+    int ids[E_COUNT];
+    int n = listedIds(true, ids);
+    TEST_ASSERT_EQUAL_INT(46, n);
+    TEST_ASSERT_EQUAL_INT(n + 1, collect());
+    for (int i = 0; i < n; i++) TEST_ASSERT_EQUAL_HEX32(entityKey(ids[i]), keyOf(g_frames[i]));
+    TEST_ASSERT_EQUAL_UINT32(MSG_LIST_DONE, g_frames[n].type);
     sendMsg(MSG_SUBSCRIBE_STATES);
-    TEST_ASSERT_EQUAL_INT(E_COUNT, collect());
-    // sync_daily_age is unavailable: missing_state, no state field.
+    TEST_ASSERT_EQUAL_INT(n, collect());
+    // sync_daily_age is unavailable: missing_state, no state field. Ids below
+    // E_SOURCE are listed in id order, so the frame index is the id.
     const Frame& f = g_frames[E_SYNC_DAILY_AGE];
     TEST_ASSERT_EQUAL_UINT32(MSG_STATE_SENSOR, f.type);
     TEST_ASSERT_EQUAL_UINT32(7, f.len);
@@ -528,8 +581,8 @@ void test_session_states_without_snapshot_are_missing(void) {
     g_s.setSnapshot(nullptr);
     send(kHelloReq, sizeof(kHelloReq));
     sendMsg(MSG_SUBSCRIBE_STATES);
-    TEST_ASSERT_EQUAL_INT(7, collect());
-    for (int i = 1; i < 7; i++) {
+    TEST_ASSERT_EQUAL_INT(9, collect());  // hello response + 8 states
+    for (int i = 1; i < 9; i++) {
         const Frame& f = g_frames[i];
         TEST_ASSERT_EQUAL_UINT32(7, f.len);
         TEST_ASSERT_EQUAL_HEX8(0x18, f.payload[5]);
@@ -545,8 +598,8 @@ void test_session_whole_handshake_in_one_buffer_byte_at_a_time(void) {
                               MSG_SUBSCRIBE_STATES, MSG_PING_REQ};
     for (uint32_t t : types) n += writeFrame(buf + n, sizeof(buf) - n, t, nullptr, 0);
     for (size_t i = 0; i < n; i++) send(buf + i, 1);
-    // hello, auth, devinfo, 6 list + done, 6 states, ping
-    TEST_ASSERT_EQUAL_INT(1 + 1 + 1 + 7 + 6 + 1, collect());
+    // hello, auth, devinfo, 8 list + done, 8 states, ping
+    TEST_ASSERT_EQUAL_INT(1 + 1 + 1 + 9 + 8 + 1, collect());
 }
 
 void test_session_unknown_and_unsupported_skipped(void) {
@@ -627,8 +680,8 @@ void test_session_partial_sink_stream_intact(void) {
     handshake();
     for (int i = 0; i < 2000 && g_s.hasPendingOutput(); i++) g_s.flush(sink(), 0);
     TEST_ASSERT_FALSE(g_s.hasPendingOutput());
-    // hello, auth, devinfo, E_COUNT list + done, E_COUNT states
-    TEST_ASSERT_EQUAL_INT(1 + 1 + 1 + (E_COUNT + 1) + E_COUNT, collect());
+    // hello, auth, devinfo, 46 list + done, 46 states
+    TEST_ASSERT_EQUAL_INT(1 + 1 + 1 + (entityCount(true) + 1) + entityCount(true), collect());
 }
 
 // A ping flood against a stalled link: the queue stays inside the fixed
@@ -690,6 +743,529 @@ void test_session_push_before_subscribe_does_nothing(void) {
     TEST_ASSERT_EQUAL_INT(0, collect());
 }
 
+// ---------------------------------------------------------------------------
+// Control release: builders, Noise mode, command dispatch
+// ---------------------------------------------------------------------------
+static void expectBytes(const uint8_t* want, size_t wn, const uint8_t* got, size_t gn) {
+    TEST_ASSERT_EQUAL_UINT32(wn, gn);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(want, got, wn);
+}
+static Value mpValue(float state, float vol, bool muted) {
+    Value v = {};
+    v.num = state;
+    v.num2 = vol;
+    v.flag = muted;
+    return v;
+}
+void test_builders_match_api_pb2(void) {
+    uint8_t out[1200];
+    size_t n = buildListMediaPlayer(out, sizeof(out), E_SONOS);
+    expectBytes(b_list_media_player, b_list_media_player_len, out, n);
+    n = buildListEntity(out, sizeof(out), E_SONOS);
+    expectBytes(b_list_media_player, b_list_media_player_len, out, n);
+    ha_ctl::OptionList opts;
+    const char* names[] = {"Kitchen", "Living Room", "K\xC3\xBC\x63he"};
+    ha_ctl::buildOptions(&opts, names, nullptr, 3);
+    n = buildListSelect(out, sizeof(out), E_SPEAKER_SELECT, &opts);
+    expectBytes(b_list_select_speaker, b_list_select_speaker_len, out, n);
+    n = buildListSelect(out, sizeof(out), E_FAVORITE_SELECT, nullptr);
+    expectBytes(b_list_select_none, b_list_select_none_len, out, n);
+    n = buildListNumber(out, sizeof(out), E_VOLUME_SET);
+    expectBytes(b_list_number_volume, b_list_number_volume_len, out, n);
+    n = buildListButton(out, sizeof(out), E_PLAY);
+    expectBytes(b_list_button_play, b_list_button_play_len, out, n);
+    n = buildListButton(out, sizeof(out), E_RESTART);
+    expectBytes(b_list_button_restart, b_list_button_restart_len, out, n);
+    n = buildListEntity(out, sizeof(out), E_SOURCE);
+    expectBytes(b_list_text_source, b_list_text_source_len, out, n);
+    n = buildListEntity(out, sizeof(out), E_ROOM_NAME_1);
+    expectBytes(b_list_text_room, b_list_text_room_len, out, n);
+    // Wrong kind for the builder.
+    TEST_ASSERT_EQUAL_UINT32(0, buildListButton(out, sizeof(out), E_SONOS));
+    TEST_ASSERT_EQUAL_UINT32(0, buildListSelect(out, sizeof(out), E_VOLUME_SET, nullptr));
+    TEST_ASSERT_EQUAL_UINT32(0, buildState(out, sizeof(out), E_PLAY, Value{}));
+}
+void test_state_builders_match_api_pb2(void) {
+    uint8_t out[128];
+    size_t n = buildMediaPlayerState(out, sizeof(out), E_SONOS,
+                                     mpValue(ha_ctl::MP_PLAYING, 0.35f, true));
+    expectBytes(b_state_mp_playing, b_state_mp_playing_len, out, n);
+    n = buildState(out, sizeof(out), E_SONOS, mpValue(ha_ctl::MP_IDLE, 0.0f, false));
+    expectBytes(b_state_mp_idle, b_state_mp_idle_len, out, n);
+    n = buildState(out, sizeof(out), E_SONOS, mpValue(ha_ctl::MP_OFF, 1.0f, false));
+    expectBytes(b_state_mp_off, b_state_mp_off_len, out, n);
+    Value s = {};
+    s.text = "Living Room";
+    s.text_len = 11;
+    n = buildSelectState(out, sizeof(out), E_SPEAKER_SELECT, s);
+    expectBytes(b_state_select, b_state_select_len, out, n);
+    s.missing = true;
+    n = buildState(out, sizeof(out), E_SPEAKER_SELECT, s);
+    expectBytes(b_state_select_missing, b_state_select_missing_len, out, n);
+    Value v = {};
+    v.num = 42;
+    n = buildNumberState(out, sizeof(out), E_VOLUME_SET, v);
+    expectBytes(b_state_number, b_state_number_len, out, n);
+    v.num = 0;
+    n = buildState(out, sizeof(out), E_VOLUME_SET, v);
+    expectBytes(b_state_number_zero, b_state_number_zero_len, out, n);
+    v.missing = true;
+    n = buildState(out, sizeof(out), E_VOLUME_SET, v);
+    expectBytes(b_state_number_missing, b_state_number_missing_len, out, n);
+}
+void test_new_entity_keys_match_design(void) {
+    static const uint32_t kKeys[] = {
+        0x8439099E, 0x23D4C08F, 0x26667275, 0x40276E33, 0xBF83DDB8, 0xA45EF4EB, 0xDBFAFDD6,
+        0xF357A1A1, 0xF357A1A2, 0xF357A1A3, 0xF357A1A4, 0xF357A1A5, 0xF357A1A6, 0xF357A1A7,
+        0xF357A1A8, 0x50E96DEA, 0x50E96DE9, 0x50E96DE8, 0x50E96DEF, 0x50E96DEE, 0x50E96DED,
+        0x50E96DEC, 0x50E96DE3, 0x4AE0223F, 0xB85523E5, 0x3A94474A, 0xFAF9BBF6, 0x47BA7052};
+    TEST_ASSERT_EQUAL_INT(28, (int)(sizeof(kKeys) / sizeof(kKeys[0])));
+    for (int i = 0; i < 28; i++) {
+        TEST_ASSERT_EQUAL_HEX32(kKeys[i], entityKey(E_SOURCE + i));
+        TEST_ASSERT_EQUAL_HEX32(fnv1(kEntities[E_SOURCE + i].object_id), entityKey(E_SOURCE + i));
+    }
+    TEST_ASSERT_EQUAL_STRING("restart", kEntities[E_RESTART].object_id);
+    TEST_ASSERT_EQUAL_STRING("ha_cmd_dropped", kEntities[E_HA_CMD_DROPPED].object_id);
+    TEST_ASSERT_EQUAL_STRING("ha_cmd_last_drop", kEntities[E_HA_CMD_LAST_DROP].object_id);
+    TEST_ASSERT_EQUAL_INT(E_SOURCE + 29, (int)E_HA_CMD_LAST_DROP);
+    TEST_ASSERT_EQUAL_INT(KIND_MEDIA_PLAYER, kEntities[E_SONOS].kind);
+    TEST_ASSERT_EQUAL_INT(KIND_SELECT, kEntities[E_RECENT_SELECT].kind);
+    TEST_ASSERT_EQUAL_INT(KIND_NUMBER, kEntities[E_ROOM_VOLUME_8].kind);
+    TEST_ASSERT_EQUAL_INT(KIND_BUTTON, kEntities[E_PREVIOUS].kind);
+    TEST_ASSERT_EQUAL_UINT32(22029, kMediaFeatureFlags);
+    TEST_ASSERT_EQUAL_INT(E_COUNT, 72);
+    TEST_ASSERT_EQUAL_INT(-1, entityForKey(0x12345678));
+    TEST_ASSERT_EQUAL_INT(E_SONOS, entityForKey(0x26667275));
+}
+void test_value_of_new_entities(void) {
+    g_snap.media_state = ha_ctl::MP_PLAYING;
+    g_snap.group_volume = 35;
+    g_snap.muted = true;
+    g_snap.slot_valid = 0x03;
+    g_snap.slot_volume[1] = 55;
+    copyText(g_snap.slot_name[1], sizeof(g_snap.slot_name[1]), "Patio");
+    g_snap.select_index[2] = 4;
+    g_snap.conn_state = ha_ctl::CS_SLOW;
+    Value v = valueOf(g_snap, E_SONOS);
+    TEST_ASSERT_FALSE(v.missing);
+    TEST_ASSERT_EQUAL_FLOAT(2.0f, v.num);
+    TEST_ASSERT_EQUAL_FLOAT(0.35f, v.num2);
+    TEST_ASSERT_TRUE(v.flag);
+    TEST_ASSERT_EQUAL_FLOAT(35.0f, valueOf(g_snap, E_VOLUME_SET).num);
+    TEST_ASSERT_EQUAL_FLOAT(55.0f, valueOf(g_snap, E_ROOM_VOLUME_2).num);
+    TEST_ASSERT_FALSE(valueOf(g_snap, E_ROOM_VOLUME_2).missing);
+    TEST_ASSERT_TRUE(valueOf(g_snap, E_ROOM_VOLUME_3).missing);   // slot not in use
+    TEST_ASSERT_TRUE(valueOf(g_snap, E_ROOM_NAME_3).missing);
+    Value n = valueOf(g_snap, E_ROOM_NAME_2);
+    TEST_ASSERT_EQUAL_UINT32(5, n.text_len);
+    TEST_ASSERT_EQUAL_FLOAT(4.0f, valueOf(g_snap, E_RECENT_SELECT).num);
+    Value c = valueOf(g_snap, E_CONNECTION_STATE);
+    TEST_ASSERT_EQUAL_STRING("Slow", c.text);
+    TEST_ASSERT_TRUE(valueOf(g_snap, E_PLAY).missing);
+    TEST_ASSERT_FALSE(hasState(E_RESTART));
+    TEST_ASSERT_TRUE(hasState(E_SONOS));
+    // Buttons never push.
+    PushState ps;
+    TEST_ASSERT_FALSE(ps.shouldPush(E_PLAY, Value{}, 0));
+}
+void test_push_media_player_and_select_fingerprints(void) {
+    PushState ps;
+    Value a = mpValue(2, 0.35f, false);
+    TEST_ASSERT_TRUE(ps.shouldPush(E_SONOS, a, 0));
+    ps.record(E_SONOS, a, 0);
+    TEST_ASSERT_FALSE(ps.shouldPush(E_SONOS, a, 10));
+    TEST_ASSERT_TRUE(ps.shouldPush(E_SONOS, mpValue(3, 0.35f, false), 10));
+    TEST_ASSERT_TRUE(ps.shouldPush(E_SONOS, mpValue(2, 0.36f, false), 10));
+    TEST_ASSERT_TRUE(ps.shouldPush(E_SONOS, mpValue(2, 0.35f, true), 10));
+    Value t = txt("Kitchen");
+    ps.record(E_SPEAKER_SELECT, t, 0);
+    TEST_ASSERT_FALSE(ps.shouldPush(E_SPEAKER_SELECT, t, 1));
+    TEST_ASSERT_TRUE(ps.shouldPush(E_SPEAKER_SELECT, txt("Patio"), 1));
+}
+
+// -- Noise session -----------------------------------------------------------
+struct CmdLog {
+    ha_ctl::Cmd cmd[64];
+    char text[64][HA_URL_MAX + 1];
+    int n;
+};
+static CmdLog g_log;
+static ha_ctl::Drop g_forced;
+static ha_ctl::Drop logFn(void*, const ha_ctl::Cmd& c, const char* t, size_t tn) {
+    if (g_forced != ha_ctl::DROP_NONE) return g_forced;
+    TEST_ASSERT_TRUE(g_log.n < 64);
+    g_log.cmd[g_log.n] = c;
+    TEST_ASSERT_TRUE(tn <= HA_URL_MAX);
+    if (t) {
+        TEST_ASSERT_EQUAL_UINT32(strlen(t), tn);
+        strcpy(g_log.text[g_log.n], t);
+    } else {
+        g_log.text[g_log.n][0] = 0;
+    }
+    g_log.n++;
+    return ha_ctl::DROP_NONE;
+}
+static ha_ctl::OptionList g_optSpeaker, g_optFav, g_optRecent;
+static void beginNoise(bool restart = false, bool debug = false) {
+    const char* sp[] = {"Kitchen", "Living Room"};
+    const uint32_t spr[] = {10, 11};
+    ha_ctl::buildOptions(&g_optSpeaker, sp, spr, 2);
+    const char* fv[] = {"Jazz", "Rock"};
+    const uint32_t fvr[] = {0xAAAA, 0xBBBB};
+    ha_ctl::buildOptions(&g_optFav, fv, fvr, 2);
+    ha_ctl::buildOptions(&g_optRecent, nullptr, nullptr, 0);
+    memset(&g_log, 0, sizeof(g_log));
+    g_forced = ha_ctl::DROP_NONE;
+    fillSnapshot(g_snap);
+    g_snap.media_state = ha_ctl::MP_PAUSED;
+    g_snap.slot_valid = 0x01;
+    g_s.begin(debug, kId, true, s_psk, s_eph, restart);
+    g_s.setSnapshot(&g_snap);
+    g_s.setCommandSink(CommandSink{logFn, nullptr});
+    g_s.setOptionSources(&g_optSpeaker, &g_optFav, &g_optRecent);
+}
+static void feedRaw(const uint8_t* d, size_t n, uint32_t now = 0) { g_s.feed(d, n, sink(), now); }
+// Client hello and message 1; the session answers with the server hello and message 2.
+static void noiseHandshake() {
+    feedRaw(s_client_hello, s_client_hello_len);
+    feedRaw(s_msg1, s_msg1_len);
+}
+// Frame indexes of the golden client stream (tools/esphome_host/gen_vectors.py).
+enum {
+    F_HELLO = 0, F_PING, F_LIST, F_SUBSCRIBE, F_VOL42, F_ROOM1, F_ROOM2, F_SPEAKER, F_FAV_JAZZ,
+    F_FAV_NOPE, F_PLAY, F_PAUSE, F_NEXT, F_RESTART, F_MP_PLAY, F_MP_VOL, F_MP_URL, F_MP_ANNOUNCE,
+    F_SWITCH, F_NAN, F_OVER, F_FLOOD
+};
+static void feedFrame(int i, uint32_t now) { feedRaw(s_c2s[i].p, s_c2s[i].n, now); }
+
+void test_noise_golden_replies(void) {
+    beginNoise();
+    noiseHandshake();
+    TEST_ASSERT_FALSE(g_s.secure());
+    TEST_ASSERT_TRUE(g_s.noiseMode());
+    feedFrame(F_HELLO, 0);
+    feedFrame(F_PING, 0);
+    TEST_ASSERT_TRUE(g_s.secure());
+    uint8_t want[512];
+    size_t n = 0;
+    memcpy(want + n, s_server_hello, s_server_hello_len), n += s_server_hello_len;
+    memcpy(want + n, s_msg2, s_msg2_len), n += s_msg2_len;
+    memcpy(want + n, s_s2c_hello, s_s2c_hello_len), n += s_s2c_hello_len;
+    memcpy(want + n, s_s2c_ping, s_s2c_ping_len), n += s_s2c_ping_len;
+    expectBytes(want, n, g_sink.buf, g_sink.len);
+    TEST_ASSERT_FALSE(g_s.closed());
+}
+void test_noise_golden_replies_byte_at_a_time(void) {
+    beginNoise();
+    const SBlob stream[] = {{s_client_hello, s_client_hello_len}, {s_msg1, s_msg1_len},
+                            s_c2s[F_HELLO], s_c2s[F_PING]};
+    for (const SBlob& b : stream)
+        for (size_t i = 0; i < b.n; i++) feedRaw(b.p + i, 1);
+    uint8_t want[512];
+    size_t n = 0;
+    memcpy(want + n, s_server_hello, s_server_hello_len), n += s_server_hello_len;
+    memcpy(want + n, s_msg2, s_msg2_len), n += s_msg2_len;
+    memcpy(want + n, s_s2c_hello, s_s2c_hello_len), n += s_s2c_hello_len;
+    memcpy(want + n, s_s2c_ping, s_s2c_ping_len), n += s_s2c_ping_len;
+    expectBytes(want, n, g_sink.buf, g_sink.len);
+}
+void test_control_on_plaintext_client_rejected(void) {
+    beginNoise();
+    TEST_ASSERT_FALSE(g_s.feed(kHelloReq, sizeof(kHelloReq), sink(), 0));
+    TEST_ASSERT_EQUAL(Session::CLOSE_PLAINTEXT_REFUSED, g_s.closeReason());
+    expectBytes(s_reject, s_reject_len, g_sink.buf, g_sink.len);
+    TEST_ASSERT_EQUAL_HEX8(0x01, g_sink.buf[0]);
+    TEST_ASSERT_EQUAL_HEX8(0x13, g_sink.buf[2]);   // 1 + strlen("Bad indicator byte")
+    TEST_ASSERT_EQUAL_INT(0, g_log.n);
+    TEST_ASSERT_FALSE(g_s.secure());
+}
+void test_plaintext_after_noise_handshake_refused(void) {
+    beginNoise();
+    noiseHandshake();
+    g_sink.len = 0;
+    const uint8_t plain_cmd[] = {0x00, 0x05, 0x3E, 0x0D, 0x3F, 0x22, 0xE0, 0x4A};
+    TEST_ASSERT_FALSE(g_s.feed(plain_cmd, sizeof(plain_cmd), sink(), 0));
+    TEST_ASSERT_EQUAL(Session::CLOSE_PLAINTEXT_REFUSED, g_s.closeReason());
+    TEST_ASSERT_EQUAL_INT(0, g_log.n);
+}
+void test_wrong_key_gets_mac_failure_frame(void) {
+    beginNoise();
+    feedRaw(s_client_hello, s_client_hello_len);
+    TEST_ASSERT_FALSE(g_s.feed(s_bad_msg1, s_bad_msg1_len, sink(), 0));
+    TEST_ASSERT_EQUAL(Session::CLOSE_HANDSHAKE_KEY, g_s.closeReason());
+    uint8_t want[128];
+    size_t n = 0;
+    memcpy(want + n, s_server_hello, s_server_hello_len), n += s_server_hello_len;
+    memcpy(want + n, s_mac_failure, s_mac_failure_len), n += s_mac_failure_len;
+    expectBytes(want, n, g_sink.buf, g_sink.len);
+    TEST_ASSERT_FALSE(g_s.secure());
+}
+void test_control_on_without_key_closes(void) {
+    g_s.begin(false, kId, true, nullptr, nullptr);
+    TEST_ASSERT_FALSE(g_s.feed(s_client_hello, s_client_hello_len, sink(), 0));
+    TEST_ASSERT_EQUAL(Session::CLOSE_NO_KEY, g_s.closeReason());
+    TEST_ASSERT_EQUAL_UINT32(0, g_sink.len);
+}
+void test_noise_tampered_frame_closes(void) {
+    beginNoise();
+    noiseHandshake();
+    uint8_t bad[256];
+    TEST_ASSERT_TRUE(s_c2s[F_HELLO].n <= sizeof(bad));
+    memcpy(bad, s_c2s[F_HELLO].p, s_c2s[F_HELLO].n);
+    bad[s_c2s[F_HELLO].n - 1] ^= 0x01;
+    TEST_ASSERT_FALSE(g_s.feed(bad, s_c2s[F_HELLO].n, sink(), 0));
+    TEST_ASSERT_EQUAL(Session::CLOSE_DECRYPT, g_s.closeReason());
+    TEST_ASSERT_FALSE(g_s.secure());
+}
+void test_noise_oversize_frame_closes(void) {
+    beginNoise();
+    const uint8_t big[] = {0x01, 0x04, 0x15};  // body 1045 > 1044
+    TEST_ASSERT_FALSE(g_s.feed(big, sizeof(big), sink(), 0));
+    TEST_ASSERT_EQUAL(Session::CLOSE_OVERSIZE, g_s.closeReason());
+}
+
+// Replays the golden client stream up to and including frame `last`, 1 s apart.
+static void replay(int last) {
+    noiseHandshake();
+    for (int i = 0; i <= last; i++) feedFrame(i, (uint32_t)i * 1000u);
+}
+void test_noise_commands_dispatch_and_drop(void) {
+    beginNoise();
+    replay(F_SUBSCRIBE);
+    TEST_ASSERT_TRUE(g_s.secure());
+    TEST_ASSERT_TRUE(g_s.subscribed());
+    // The option lists were copied at ListEntities: a changed source list must
+    // not change what a select command is checked against.
+    const char* other[] = {"Garage"};
+    ha_ctl::buildOptions(&g_optSpeaker, other, nullptr, 1);
+    for (int i = F_VOL42; i <= F_OVER; i++) feedFrame(i, (uint32_t)i * 1000u);
+    TEST_ASSERT_FALSE(g_s.closed());
+    TEST_ASSERT_EQUAL_INT(9, g_log.n);
+    int k = 0;
+    TEST_ASSERT_EQUAL_UINT8(ha_ctl::CMD_VOLUME, g_log.cmd[k].kind);
+    TEST_ASSERT_EQUAL_INT32(42, g_log.cmd[k].arg);
+    TEST_ASSERT_EQUAL_HEX32(0xDBFAFDD6, g_log.cmd[k++].key);
+    TEST_ASSERT_EQUAL_UINT8(ha_ctl::CMD_ROOM_VOLUME, g_log.cmd[k].kind);
+    TEST_ASSERT_EQUAL_UINT8(0, g_log.cmd[k].slot);
+    TEST_ASSERT_EQUAL_INT32(30, g_log.cmd[k++].arg);
+    TEST_ASSERT_EQUAL_UINT8(ha_ctl::CMD_SPEAKER_SELECT, g_log.cmd[k].kind);
+    TEST_ASSERT_EQUAL_INT32(0, g_log.cmd[k].arg);
+    TEST_ASSERT_EQUAL_UINT32(10, g_log.cmd[k].key);
+    TEST_ASSERT_EQUAL_STRING("Kitchen", g_log.text[k++]);
+    TEST_ASSERT_EQUAL_UINT8(ha_ctl::CMD_FAVORITE, g_log.cmd[k].kind);
+    TEST_ASSERT_EQUAL_INT32(0, g_log.cmd[k].arg);
+    TEST_ASSERT_EQUAL_HEX32(0xAAAA, g_log.cmd[k++].key);
+    TEST_ASSERT_EQUAL_UINT8(ha_ctl::CMD_PLAY, g_log.cmd[k++].kind);   // button, paused
+    TEST_ASSERT_EQUAL_UINT8(ha_ctl::CMD_NEXT, g_log.cmd[k++].kind);   // pause button is a no-op
+    TEST_ASSERT_EQUAL_UINT8(ha_ctl::CMD_PLAY, g_log.cmd[k++].kind);   // media_player PLAY
+    TEST_ASSERT_EQUAL_UINT8(ha_ctl::CMD_VOLUME, g_log.cmd[k].kind);
+    TEST_ASSERT_EQUAL_INT32(35, g_log.cmd[k++].arg);
+    TEST_ASSERT_EQUAL_UINT8(ha_ctl::CMD_PLAY_MEDIA, g_log.cmd[k].kind);
+    TEST_ASSERT_EQUAL_STRING("http://192.168.1.5:8123/a.mp3", g_log.text[k]);
+    TEST_ASSERT_EQUAL_UINT32(9, g_s.acceptedCommands());
+    TEST_ASSERT_EQUAL_UINT32(1, g_s.dropCount(ha_ctl::DROP_SLOT_UNUSED));
+    TEST_ASSERT_EQUAL_UINT32(1, g_s.dropCount(ha_ctl::DROP_UNKNOWN_OPTION));
+    // restart (not listed), announcement, switch
+    TEST_ASSERT_EQUAL_UINT32(3, g_s.dropCount(ha_ctl::DROP_UNSUPPORTED));
+    TEST_ASSERT_EQUAL_UINT32(2, g_s.dropCount(ha_ctl::DROP_BAD_ARG));   // NaN, 101
+    TEST_ASSERT_EQUAL_UINT32(0, g_s.dropCount(ha_ctl::DROP_RATE));
+    TEST_ASSERT_EQUAL_UINT32(0, g_s.dropCount(ha_ctl::DROP_NOT_SECURE));
+    TEST_ASSERT_EQUAL_UINT32(0, g_s.refusedNotSecure());
+}
+void test_noise_restart_only_when_allowed(void) {
+    beginNoise(true);
+    replay(F_RESTART);
+    TEST_ASSERT_EQUAL_INT(2 /* volume, room */ + 2 /* speaker, favorite */ + 2 /* play, next */ + 1,
+                          g_log.n);
+    TEST_ASSERT_EQUAL_UINT8(ha_ctl::CMD_RESTART, g_log.cmd[g_log.n - 1].kind);
+    TEST_ASSERT_EQUAL_UINT32(0, g_s.dropCount(ha_ctl::DROP_UNSUPPORTED));
+    TEST_ASSERT_TRUE(listed(E_RESTART, g_s.listFlags()));
+}
+void test_noise_playing_state_decides_play_and_pause(void) {
+    beginNoise();
+    g_snap.media_state = ha_ctl::MP_PLAYING;
+    replay(F_PAUSE);
+    // vol, room, speaker, favorite, then: play button is a no-op while playing,
+    // pause button pauses.
+    TEST_ASSERT_EQUAL_INT(5, g_log.n);
+    TEST_ASSERT_EQUAL_UINT8(ha_ctl::CMD_PAUSE, g_log.cmd[4].kind);
+}
+void test_noise_dispatch_result_is_counted(void) {
+    beginNoise();
+    replay(F_SUBSCRIBE);
+    g_forced = ha_ctl::DROP_RING_FULL;
+    feedFrame(F_VOL42, 5000);
+    TEST_ASSERT_EQUAL_UINT32(0, g_s.acceptedCommands());
+    TEST_ASSERT_EQUAL_UINT32(1, g_s.dropCount(ha_ctl::DROP_RING_FULL));
+    TEST_ASSERT_EQUAL_UINT8(ha_ctl::DROP_RING_FULL, g_s.lastDrop());
+    TEST_ASSERT_EQUAL_UINT32(HA_PUSH_MS, g_s.pushIntervalMs(5000));   // nothing accepted
+}
+void test_noise_without_command_sink_drops_disabled(void) {
+    beginNoise();
+    g_s.setCommandSink(CommandSink{nullptr, nullptr});
+    replay(F_VOL42);
+    TEST_ASSERT_EQUAL_UINT32(1, g_s.dropCount(ha_ctl::DROP_DISABLED));
+    TEST_ASSERT_EQUAL_INT(0, g_log.n);
+}
+void test_noise_rate_limit_burst_ten(void) {
+    beginNoise();
+    noiseHandshake();
+    for (int i = 0; i <= F_SUBSCRIBE; i++) feedFrame(i, 0);
+    // 29 command messages at one instant: the bucket holds 10.
+    for (int i = F_VOL42; i < s_c2s_count; i++) feedFrame(i, 0);
+    TEST_ASSERT_EQUAL_UINT32(18, g_s.dropCount(ha_ctl::DROP_RATE));   // 28 charged messages (the switch is refused before the bucket), 10 pass
+    // Frames 4..13 consumed the 10 tokens: volume, room1, room2 (slot_unused),
+    // speaker, jazz, nope (unknown), play, pause (no-op), next, restart (unsupported).
+    TEST_ASSERT_EQUAL_UINT32(6, g_s.acceptedCommands());
+    TEST_ASSERT_FALSE(g_s.closed());
+}
+void test_noise_fast_push_cadence(void) {
+    beginNoise();
+    replay(F_SUBSCRIBE);
+    TEST_ASSERT_EQUAL_UINT32(HA_PUSH_MS, g_s.pushIntervalMs(3000));
+    feedFrame(F_VOL42, 5000);
+    TEST_ASSERT_EQUAL_UINT32(1, g_s.acceptedCommands());
+    TEST_ASSERT_EQUAL_UINT32(HA_FAST_PUSH_MS, g_s.pushIntervalMs(5000));
+    TEST_ASSERT_EQUAL_UINT32(HA_FAST_PUSH_MS, g_s.pushIntervalMs(5000 + HA_FAST_WINDOW_MS - 1));
+    TEST_ASSERT_EQUAL_UINT32(HA_PUSH_MS, g_s.pushIntervalMs(5000 + HA_FAST_WINDOW_MS));
+    // The window follows the last accepted command.
+    feedFrame(F_ROOM1, 7000);
+    TEST_ASSERT_EQUAL_UINT32(HA_FAST_PUSH_MS, g_s.pushIntervalMs(9999));
+    TEST_ASSERT_EQUAL_UINT32(HA_PUSH_MS, g_s.pushIntervalMs(10000));
+}
+void test_noise_fast_push_cadence_millis_wrap(void) {
+    beginNoise();
+    replay(F_SUBSCRIBE);
+    feedFrame(F_VOL42, 0xFFFFFF00u);
+    TEST_ASSERT_EQUAL_UINT32(HA_FAST_PUSH_MS, g_s.pushIntervalMs(0x000000F0u));
+    TEST_ASSERT_EQUAL_UINT32(HA_PUSH_MS, g_s.pushIntervalMs(0xFFFFFF00u + HA_FAST_WINDOW_MS));
+}
+void test_noise_select_state_text_from_option_copy(void) {
+    beginNoise();
+    replay(F_SUBSCRIBE);
+    g_snap.select_index[0] = 1;
+    g_snap.select_index[1] = 0;
+    Value v = g_s.valueFor(E_SPEAKER_SELECT);
+    TEST_ASSERT_FALSE(v.missing);
+    TEST_ASSERT_EQUAL_STRING("Living Room", v.text);
+    TEST_ASSERT_EQUAL_UINT32(11, v.text_len);
+    v = g_s.valueFor(E_FAVORITE_SELECT);
+    TEST_ASSERT_EQUAL_STRING("Jazz", v.text);
+    g_snap.select_index[0] = 2;   // beyond the copy
+    TEST_ASSERT_TRUE(g_s.valueFor(E_SPEAKER_SELECT).missing);
+    // The recent list is the placeholder "None": never selectable, never a state.
+    TEST_ASSERT_TRUE(g_s.valueFor(E_RECENT_SELECT).missing);
+}
+void test_noise_listing_is_sealed_and_complete(void) {
+    beginNoise(true, true);
+    g_sink.mode = 2;
+    g_sink.step = 7;
+    noiseHandshake();
+    feedFrame(F_HELLO, 0);
+    feedFrame(F_PING, 0);
+    feedFrame(F_LIST, 0);
+    for (int i = 0; i < 4000 && g_s.hasPendingOutput(); i++) g_s.flush(sink(), 0);
+    TEST_ASSERT_FALSE(g_s.hasPendingOutput());
+    // server hello, message 2, hello response, ping response, N entities, done.
+    int n = 0;
+    for (int id = 0; id < E_COUNT; id++) n += listed(id, Flags{true, true, true});
+    TEST_ASSERT_EQUAL_INT(E_COUNT - 0, n);   // debug + control + restart lists everything
+    NoiseFrameParser p;
+    int frames = 0;
+    size_t last_frame_end = 0;
+    for (size_t i = 0; i < g_sink.len; i++) {
+        NoiseFrameParser::Status st = p.push(g_sink.buf[i]);
+        TEST_ASSERT_TRUE(st == NoiseFrameParser::NEED_MORE || st == NoiseFrameParser::FRAME);
+        if (st == NoiseFrameParser::FRAME) {
+            frames++;
+            last_frame_end = i + 1;
+        }
+    }
+    TEST_ASSERT_EQUAL_UINT32(g_sink.len, last_frame_end);   // no stray bytes
+    TEST_ASSERT_EQUAL_INT(2 + 2 + n + 1, frames);
+    TEST_ASSERT_EQUAL_UINT32(0, g_s.sealFailures());
+    TEST_ASSERT_FALSE(g_s.closed());
+}
+void test_noise_states_after_subscribe(void) {
+    beginNoise();
+    replay(F_SUBSCRIBE);
+    NoiseFrameParser p;
+    int frames = 0;
+    for (size_t i = 0; i < g_sink.len; i++)
+        if (p.push(g_sink.buf[i]) == NoiseFrameParser::FRAME) frames++;
+    int states = 0, listedN = 0;
+    for (int id = 0; id < E_COUNT; id++) {
+        if (!listed(id, Flags{false, true, false})) continue;
+        listedN++;
+        states += hasState(id);
+    }
+    // server hello, msg 2, hello resp, ping resp, list + done, states.
+    TEST_ASSERT_EQUAL_INT(4 + listedN + 1 + states, frames);
+    // The golden stream sent one frame per request, so every output frame was sealed.
+    TEST_ASSERT_EQUAL_UINT32(0, g_s.sealFailures());
+}
+
+// -- Security invariant: no command reaches the callback unless secure && control
+static void plainCommandFrame(uint32_t type) {
+    const uint8_t body[] = {0x0D, 0x3F, 0x22, 0xE0, 0x4A};   // key only
+    sendMsg(type, body, sizeof(body));
+}
+static void expectPlaintextRefused(uint32_t type, bool debug) {
+    memset(&g_log, 0, sizeof(g_log));
+    g_forced = ha_ctl::DROP_NONE;
+    g_s.begin(debug, kId);
+    g_s.setSnapshot(&g_snap);
+    g_s.setCommandSink(CommandSink{logFn, nullptr});
+    send(kHelloReq, sizeof(kHelloReq));
+    collect();
+    plainCommandFrame(type);
+    TEST_ASSERT_EQUAL_INT(0, g_log.n);
+    TEST_ASSERT_EQUAL_UINT32(1, g_s.refusedNotSecure());
+    TEST_ASSERT_EQUAL_UINT32(0, g_s.acceptedCommands());
+    TEST_ASSERT_EQUAL_UINT32(1, g_s.dropCount(ha_ctl::DROP_NOT_SECURE));
+    TEST_ASSERT_FALSE(g_s.closed());
+    TEST_ASSERT_EQUAL_INT(0, collect());   // no reply, as before
+    TEST_ASSERT_EQUAL_INT(0, g_s.protocolErrors());
+}
+void test_plaintext_session_refuses_every_command_type(void) {
+    const uint32_t types[] = {MSG_NUMBER_COMMAND, MSG_SELECT_COMMAND, MSG_BUTTON_COMMAND,
+                              MSG_MEDIA_PLAYER_COMMAND, MSG_SWITCH_COMMAND};
+    for (uint32_t t : types) {
+        expectPlaintextRefused(t, false);
+        expectPlaintextRefused(t, true);
+    }
+    // Message ids from api.proto, not only the enum names.
+    TEST_ASSERT_EQUAL_UINT32(51, MSG_NUMBER_COMMAND);
+    TEST_ASSERT_EQUAL_UINT32(54, MSG_SELECT_COMMAND);
+    TEST_ASSERT_EQUAL_UINT32(62, MSG_BUTTON_COMMAND);
+    TEST_ASSERT_EQUAL_UINT32(65, MSG_MEDIA_PLAYER_COMMAND);
+    TEST_ASSERT_EQUAL_UINT32(33, MSG_SWITCH_COMMAND);
+}
+void test_plaintext_session_lists_no_control_entities(void) {
+    g_s.begin(true, kId);
+    g_s.setSnapshot(&g_snap);
+    send(kHelloReq, sizeof(kHelloReq));
+    collect();
+    sendMsg(MSG_LIST_ENTITIES_REQ);
+    int n = collect();
+    TEST_ASSERT_EQUAL_INT(46 + 1, n);
+    for (int i = 0; i < n - 1; i++) {
+        uint32_t t = g_frames[i].type;
+        TEST_ASSERT_TRUE(t == MSG_LIST_TEXT || t == MSG_LIST_BINARY || t == MSG_LIST_SENSOR);
+    }
+    TEST_ASSERT_FALSE(g_s.noiseMode());
+    TEST_ASSERT_FALSE(g_s.controlAllowed());
+}
+void test_secure_flag_needs_first_decrypted_frame(void) {
+    beginNoise();
+    noiseHandshake();
+    TEST_ASSERT_FALSE(g_s.secure());
+    TEST_ASSERT_FALSE(listed(E_SONOS, g_s.listFlags()));
+    feedFrame(F_HELLO, 0);
+    TEST_ASSERT_TRUE(g_s.secure());
+    TEST_ASSERT_TRUE(listed(E_SONOS, g_s.listFlags()));
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_entity_counts);
@@ -699,7 +1275,7 @@ int main(int, char**) {
     RUN_TEST(test_copy_text_bounded_utf8);
     RUN_TEST(test_value_of_rounds_memory_to_kb);
     RUN_TEST(test_value_of_telemetry_entities);
-    RUN_TEST(test_valid_mask_is_64_bit);
+    RUN_TEST(test_valid_mask_is_96_bit);
     RUN_TEST(test_new_entities_keep_existing_ids);
     RUN_TEST(test_push_first_always);
     RUN_TEST(test_push_text_change_with_spacing);
@@ -733,5 +1309,32 @@ int main(int, char**) {
     RUN_TEST(test_session_disconnect_after_queued_output);
     RUN_TEST(test_session_push_states_rules);
     RUN_TEST(test_session_push_before_subscribe_does_nothing);
+    RUN_TEST(test_builders_match_api_pb2);
+    RUN_TEST(test_state_builders_match_api_pb2);
+    RUN_TEST(test_new_entity_keys_match_design);
+    RUN_TEST(test_value_of_new_entities);
+    RUN_TEST(test_push_media_player_and_select_fingerprints);
+    RUN_TEST(test_noise_golden_replies);
+    RUN_TEST(test_noise_golden_replies_byte_at_a_time);
+    RUN_TEST(test_control_on_plaintext_client_rejected);
+    RUN_TEST(test_plaintext_after_noise_handshake_refused);
+    RUN_TEST(test_wrong_key_gets_mac_failure_frame);
+    RUN_TEST(test_control_on_without_key_closes);
+    RUN_TEST(test_noise_tampered_frame_closes);
+    RUN_TEST(test_noise_oversize_frame_closes);
+    RUN_TEST(test_noise_commands_dispatch_and_drop);
+    RUN_TEST(test_noise_restart_only_when_allowed);
+    RUN_TEST(test_noise_playing_state_decides_play_and_pause);
+    RUN_TEST(test_noise_dispatch_result_is_counted);
+    RUN_TEST(test_noise_without_command_sink_drops_disabled);
+    RUN_TEST(test_noise_rate_limit_burst_ten);
+    RUN_TEST(test_noise_fast_push_cadence);
+    RUN_TEST(test_noise_fast_push_cadence_millis_wrap);
+    RUN_TEST(test_noise_select_state_text_from_option_copy);
+    RUN_TEST(test_noise_listing_is_sealed_and_complete);
+    RUN_TEST(test_noise_states_after_subscribe);
+    RUN_TEST(test_plaintext_session_refuses_every_command_type);
+    RUN_TEST(test_plaintext_session_lists_no_control_entities);
+    RUN_TEST(test_secure_flag_needs_first_decrypted_frame);
     return UNITY_END();
 }

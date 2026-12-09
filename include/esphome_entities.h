@@ -13,10 +13,19 @@
 #include <string.h>
 
 #include "esphome_proto.h"
+#include "ha_control_logic.h"
 
 namespace esphome {
 
-enum Kind : uint8_t { KIND_TEXT, KIND_BINARY, KIND_SENSOR };
+enum Kind : uint8_t {
+    KIND_TEXT,
+    KIND_BINARY,
+    KIND_SENSOR,
+    KIND_MEDIA_PLAYER,
+    KIND_SELECT,
+    KIND_NUMBER,
+    KIND_BUTTON,
+};
 
 // Protobuf enum values (api.proto EntityCategory, SensorStateClass).
 enum Category : uint8_t { CAT_NONE = 0, CAT_CONFIG = 1, CAT_DIAGNOSTIC = 2 };
@@ -86,10 +95,45 @@ enum EntityId : uint8_t {
     E_LINK_RECONNECTS,
     E_LINK_PROBE_FAILS,
     E_LINK_RESOLVES,
+    // Control release: appended again, ids above never move. Source and
+    // connection state are read-only and listed in every mode; everything from
+    // E_SONOS to E_RESTART is listed only for a Noise session with control on
+    // (E_RESTART also needs "Allow restart from HA"); the last two are Debug.
+    E_SOURCE,
+    E_CONNECTION_STATE,
+    E_SONOS,
+    E_SPEAKER_SELECT,
+    E_FAVORITE_SELECT,
+    E_RECENT_SELECT,
+    E_VOLUME_SET,
+    E_ROOM_VOLUME_1,
+    E_ROOM_VOLUME_2,
+    E_ROOM_VOLUME_3,
+    E_ROOM_VOLUME_4,
+    E_ROOM_VOLUME_5,
+    E_ROOM_VOLUME_6,
+    E_ROOM_VOLUME_7,
+    E_ROOM_VOLUME_8,
+    E_ROOM_NAME_1,
+    E_ROOM_NAME_2,
+    E_ROOM_NAME_3,
+    E_ROOM_NAME_4,
+    E_ROOM_NAME_5,
+    E_ROOM_NAME_6,
+    E_ROOM_NAME_7,
+    E_ROOM_NAME_8,
+    E_PLAY,
+    E_PAUSE,
+    E_NEXT,
+    E_PREVIOUS,
+    E_RESTART,
+    E_HA_CMD_DROPPED,
+    E_HA_CMD_LAST_DROP,
     E_COUNT
 };
 
-static const int kBasicCount = 6;
+static const int kBasicCount = 6;  // the first release's always-listed prefix
+static const int kRoomSlots = HA_ROOM_SLOTS;
 static const int kStackCount = 6;
 
 struct EntityDef {
@@ -108,8 +152,8 @@ struct EntityDef {
 static const EntityDef kEntities[E_COUNT] = {
     {"now_playing",        "Now playing",        KIND_TEXT,   "",    "",                SC_NONE,             0, CAT_NONE,       RULE_TEXT},
     {"playing",            "Playing",            KIND_BINARY, "",    "running",         SC_NONE,             0, CAT_NONE,       RULE_CHANGE},
-    {"speaker",            "Speaker",            KIND_TEXT,   "",    "",                SC_NONE,             0, CAT_NONE,       RULE_TEXT},
-    {"volume",             "Volume",             KIND_SENSOR, "%",   "",                SC_MEASUREMENT,      0, CAT_NONE,       RULE_CHANGE},
+    {"speaker",            "Current speaker",            KIND_TEXT,   "",    "",                SC_NONE,             0, CAT_NONE,       RULE_TEXT},
+    {"volume",             "Volume level",           KIND_SENSOR, "%",   "",                SC_MEASUREMENT,      0, CAT_NONE,       RULE_CHANGE},
     {"wifi_rssi",          "WiFi signal",        KIND_SENSOR, "dBm", "signal_strength", SC_MEASUREMENT,      0, CAT_DIAGNOSTIC, RULE_RSSI},
     {"uptime",             "Uptime",             KIND_SENSOR, "s",   "duration",        SC_TOTAL_INCREASING, 0, CAT_DIAGNOSTIC, RULE_PERIODIC},
     {"heap_free",          "Heap free",          KIND_SENSOR, "kB",  "",                SC_MEASUREMENT,      0, CAT_DIAGNOSTIC, RULE_MEMORY},
@@ -148,13 +192,112 @@ static const EntityDef kEntities[E_COUNT] = {
     {"link_reconnects",    "Speaker link recoveries", KIND_SENSOR, "", "",              SC_TOTAL_INCREASING, 0, CAT_DIAGNOSTIC, RULE_CHANGE},
     {"link_probe_fails",   "Speaker probe failures", KIND_SENSOR, "", "",               SC_TOTAL_INCREASING, 0, CAT_DIAGNOSTIC, RULE_CHANGE},
     {"link_resolves",      "Speaker re-resolves", KIND_SENSOR, "",   "",                SC_TOTAL_INCREASING, 0, CAT_DIAGNOSTIC, RULE_CHANGE},
+    {"source", "Source", KIND_TEXT, "", "", SC_NONE, 0, CAT_NONE, RULE_TEXT},
+    {"connection_state", "Connection state", KIND_TEXT, "", "", SC_NONE, 0, CAT_DIAGNOSTIC, RULE_TEXT},
+    {"sonos", "Sonos", KIND_MEDIA_PLAYER, "", "", SC_NONE, 0, CAT_NONE, RULE_CHANGE},
+    {"speaker_select", "Speaker", KIND_SELECT, "", "", SC_NONE, 0, CAT_NONE, RULE_CHANGE},
+    {"favorite_select", "Favorite", KIND_SELECT, "", "", SC_NONE, 0, CAT_NONE, RULE_CHANGE},
+    {"recent_select", "Recent", KIND_SELECT, "", "", SC_NONE, 0, CAT_NONE, RULE_CHANGE},
+    {"volume_set", "Volume", KIND_NUMBER, "%", "", SC_NONE, 0, CAT_NONE, RULE_CHANGE},
+    {"room_volume_1", "Room volume 1", KIND_NUMBER, "%", "", SC_NONE, 0, CAT_NONE, RULE_CHANGE},
+    {"room_volume_2", "Room volume 2", KIND_NUMBER, "%", "", SC_NONE, 0, CAT_NONE, RULE_CHANGE},
+    {"room_volume_3", "Room volume 3", KIND_NUMBER, "%", "", SC_NONE, 0, CAT_NONE, RULE_CHANGE},
+    {"room_volume_4", "Room volume 4", KIND_NUMBER, "%", "", SC_NONE, 0, CAT_NONE, RULE_CHANGE},
+    {"room_volume_5", "Room volume 5", KIND_NUMBER, "%", "", SC_NONE, 0, CAT_NONE, RULE_CHANGE},
+    {"room_volume_6", "Room volume 6", KIND_NUMBER, "%", "", SC_NONE, 0, CAT_NONE, RULE_CHANGE},
+    {"room_volume_7", "Room volume 7", KIND_NUMBER, "%", "", SC_NONE, 0, CAT_NONE, RULE_CHANGE},
+    {"room_volume_8", "Room volume 8", KIND_NUMBER, "%", "", SC_NONE, 0, CAT_NONE, RULE_CHANGE},
+    {"room_name_1", "Room 1", KIND_TEXT, "", "", SC_NONE, 0, CAT_DIAGNOSTIC, RULE_TEXT},
+    {"room_name_2", "Room 2", KIND_TEXT, "", "", SC_NONE, 0, CAT_DIAGNOSTIC, RULE_TEXT},
+    {"room_name_3", "Room 3", KIND_TEXT, "", "", SC_NONE, 0, CAT_DIAGNOSTIC, RULE_TEXT},
+    {"room_name_4", "Room 4", KIND_TEXT, "", "", SC_NONE, 0, CAT_DIAGNOSTIC, RULE_TEXT},
+    {"room_name_5", "Room 5", KIND_TEXT, "", "", SC_NONE, 0, CAT_DIAGNOSTIC, RULE_TEXT},
+    {"room_name_6", "Room 6", KIND_TEXT, "", "", SC_NONE, 0, CAT_DIAGNOSTIC, RULE_TEXT},
+    {"room_name_7", "Room 7", KIND_TEXT, "", "", SC_NONE, 0, CAT_DIAGNOSTIC, RULE_TEXT},
+    {"room_name_8", "Room 8", KIND_TEXT, "", "", SC_NONE, 0, CAT_DIAGNOSTIC, RULE_TEXT},
+    {"play", "Play", KIND_BUTTON, "", "", SC_NONE, 0, CAT_NONE, RULE_CHANGE},
+    {"pause", "Pause", KIND_BUTTON, "", "", SC_NONE, 0, CAT_NONE, RULE_CHANGE},
+    {"next", "Next", KIND_BUTTON, "", "", SC_NONE, 0, CAT_NONE, RULE_CHANGE},
+    {"previous", "Previous", KIND_BUTTON, "", "", SC_NONE, 0, CAT_NONE, RULE_CHANGE},
+    {"restart", "Restart panel", KIND_BUTTON, "", "restart", SC_NONE, 0, CAT_CONFIG, RULE_CHANGE},
+    {"ha_cmd_dropped", "HA commands dropped", KIND_SENSOR, "", "", SC_TOTAL_INCREASING, 0, CAT_DIAGNOSTIC, RULE_CHANGE},
+    {"ha_cmd_last_drop", "HA last drop reason", KIND_TEXT, "", "", SC_NONE, 0, CAT_DIAGNOSTIC, RULE_TEXT},
 };
 // clang-format on
 
 inline uint32_t entityKey(int id) { return fnv1(kEntities[id].object_id); }
 
-// Number of entities listed for a session.
-inline int entityCount(bool debug) { return debug ? (int)E_COUNT : kBasicCount; }
+inline bool isControlEntity(int id) { return id >= E_SONOS && id <= E_RESTART; }
+inline bool isDebugEntity(int id) {
+    return (id >= kBasicCount && id <= E_LINK_RESOLVES) || id == E_HA_CMD_DROPPED ||
+           id == E_HA_CMD_LAST_DROP;
+}
+inline bool hasState(int id) { return kEntities[id].kind != KIND_BUTTON; }
+
+// What a session may list.
+struct Flags {
+    bool debug;
+    bool secure_control;    // Noise session with "Allow Home Assistant control" on
+    bool restart_allowed;   // "Allow restart from HA"
+};
+
+// Basic entities (first release prefix, source, connection state) are always
+// listed; Debug ones with Debug; control entities only for a secure control
+// session, the restart button also needs restart_allowed.
+inline bool listed(int id, const Flags& f) {
+    if (id < 0 || id >= E_COUNT) return false;
+    if (id == E_RESTART) return f.secure_control && f.restart_allowed;
+    if (isControlEntity(id)) return f.secure_control;
+    if (isDebugEntity(id)) return f.debug;
+    return true;
+}
+
+// Number of entities listed for a plaintext session.
+inline int entityCount(bool debug) {
+    int n = 0;
+    for (int id = 0; id < E_COUNT; id++)
+        if (listed(id, Flags{debug, false, false})) n++;
+    return n;
+}
+
+// Next listed id at or after `from`, or E_COUNT when there is none.
+inline int nextListed(int from, const Flags& f) {
+    for (int id = from < 0 ? 0 : from; id < E_COUNT; id++)
+        if (listed(id, f)) return id;
+    return E_COUNT;
+}
+
+// Index of the entity with this key, or -1.
+inline int entityForKey(uint32_t key) {
+    for (int id = 0; id < E_COUNT; id++)
+        if (entityKey(id) == key) return id;
+    return -1;
+}
+
+inline const char* entityIcon(int id) {
+    switch (id) {
+        case E_SOURCE: return "mdi:playlist-music";
+        case E_CONNECTION_STATE: return "mdi:lan-connect";
+        case E_SONOS: return "mdi:speaker-wireless";
+        case E_SPEAKER_SELECT: return "mdi:speaker-multiple";
+        case E_FAVORITE_SELECT: return "mdi:star";
+        case E_RECENT_SELECT: return "mdi:history";
+        case E_VOLUME_SET: return "mdi:volume-high";
+        case E_PLAY: return "mdi:play";
+        case E_PAUSE: return "mdi:pause";
+        case E_NEXT: return "mdi:skip-next";
+        case E_PREVIOUS: return "mdi:skip-previous";
+        default: break;
+    }
+    if (id >= E_ROOM_VOLUME_1 && id <= E_ROOM_VOLUME_8) return "mdi:volume-high";
+    return "";
+}
+
+// media_player feature flags: PAUSE | VOLUME_SET | VOLUME_MUTE | PLAY_MEDIA |
+// VOLUME_STEP | STOP | PLAY. No next/previous: the ESPHome command enum has none.
+static const uint32_t kMediaFeatureFlags = 1u + 4u + 8u + 512u + 1024u + 4096u + 16384u;  // 22029
+
+static const int kSelectCount = 3;  // E_SPEAKER_SELECT, E_FAVORITE_SELECT, E_RECENT_SELECT
 
 // ---------------------------------------------------------------------------
 // Snapshot: every source value, copied on mainAppTask and handed to the HA
@@ -200,18 +343,35 @@ struct HaSnapshot {
     uint32_t link_reconnects;
     uint32_t link_probe_fails;
     uint32_t link_resolves;
-    // bit (1ull << EntityId). 64 bits wide: E_COUNT passed 32 with the telemetry
-    // entities, and a 32-bit shift by 32 or more is undefined behaviour.
-    uint64_t valid;
+    // Control release.
+    uint8_t media_state;          // ha_ctl::MediaState (ESPHome MediaPlayerState)
+    bool muted;
+    float group_volume;           // percent
+    char source[24];
+    uint8_t conn_state;           // ha_ctl::ConnState
+    char slot_name[HA_ROOM_SLOTS][40];
+    float slot_volume[HA_ROOM_SLOTS];  // percent
+    uint8_t slot_valid;           // bit k: room slot k is in use
+    uint8_t selected_speaker;     // index of the selected device (informational)
+    uint8_t select_index[3];      // current option of speaker, favorite, recent
+    uint32_t cmd_dropped;
+    char cmd_last_drop[24];
+    // Bit (id) of E_*. 96 bits: E_COUNT passed 64 with the control entities,
+    // and a shift by the type width or more is undefined behaviour.
+    uint32_t valid[3];
 
     void clear() {
         *this = HaSnapshot();  // value-init: zeroes every member, floats included
     }
     void setValid(int id, bool v) {
-        if (v) valid |= (1ull << id);
-        else valid &= ~(1ull << id);
+        if (id < 0 || id >= 96) return;
+        if (v) valid[id >> 5] |= (1u << (id & 31));
+        else valid[id >> 5] &= ~(1u << (id & 31));
     }
-    bool isValid(int id) const { return (valid >> id) & 1ull; }
+    bool isValid(int id) const {
+        if (id < 0 || id >= 96) return false;
+        return (valid[id >> 5] >> (id & 31)) & 1u;
+    }
 };
 
 // Bounded copy into a snapshot text field, cut at a UTF-8 boundary.
@@ -229,6 +389,10 @@ struct Value {
     float num;          // sensor
     const char* text;   // text, not NUL-terminated at text_len
     size_t text_len;
+    // media_player: num = state enum, num2 = volume 0..1, flag = muted.
+    // select: num = option index; the session fills text from its option copy.
+    // number: num = value.
+    float num2;
 };
 
 inline float roundKb(uint32_t bytes) { return (float)((bytes + 512u) / 1024u); }
@@ -279,7 +443,37 @@ inline Value valueOf(const HaSnapshot& s, int id) {
         case E_LINK_RECONNECTS: v.num = (float)s.link_reconnects; break;
         case E_LINK_PROBE_FAILS: v.num = (float)s.link_probe_fails; break;
         case E_LINK_RESOLVES: v.num = (float)s.link_resolves; break;
-        default: v.missing = true; break;
+        case E_SOURCE: v.text = s.source; break;
+        case E_CONNECTION_STATE: v.text = ha_ctl::connectionName(s.conn_state); break;
+        case E_SONOS:
+            v.num = (float)s.media_state;
+            v.num2 = s.group_volume / 100.0f;
+            v.flag = s.muted;
+            break;
+        case E_SPEAKER_SELECT:
+        case E_FAVORITE_SELECT:
+        case E_RECENT_SELECT: v.num = (float)s.select_index[id - E_SPEAKER_SELECT]; break;
+        case E_VOLUME_SET: v.num = s.group_volume; break;
+        case E_HA_CMD_DROPPED: v.num = (float)s.cmd_dropped; break;
+        case E_HA_CMD_LAST_DROP: v.text = s.cmd_last_drop; break;
+        case E_PLAY:
+        case E_PAUSE:
+        case E_NEXT:
+        case E_PREVIOUS:
+        case E_RESTART: v.missing = true; break;  // buttons carry no state
+        default:
+            if (id >= E_ROOM_VOLUME_1 && id <= E_ROOM_VOLUME_8) {
+                int k = id - E_ROOM_VOLUME_1;
+                v.num = s.slot_volume[k];
+                if (!((s.slot_valid >> k) & 1u)) v.missing = true;
+            } else if (id >= E_ROOM_NAME_1 && id <= E_ROOM_NAME_8) {
+                int k = id - E_ROOM_NAME_1;
+                v.text = s.slot_name[k];
+                if (!((s.slot_valid >> k) & 1u)) v.missing = true;
+            } else {
+                v.missing = true;
+            }
+            break;
     }
     if (v.text) v.text_len = utf8TruncateBytes(v.text, kTextMax);
     return v;
@@ -315,7 +509,7 @@ public:
     bool sent(int id) const { return sent_[id]; }
 
     bool shouldPush(int id, const Value& v, uint32_t now_ms) const {
-        if (id < 0 || id >= E_COUNT) return false;
+        if (id < 0 || id >= E_COUNT || !hasState(id)) return false;
         if (!sent_[id]) return true;
         if (v.missing != missing_[id]) return true;
         if (v.missing) return false;
@@ -346,8 +540,15 @@ public:
     }
 
     static uint32_t fingerprint(Kind k, const Value& v) {
-        if (k == KIND_TEXT) return fnv1n(v.text ? v.text : "", v.text_len);
+        if (k == KIND_TEXT || k == KIND_SELECT) return fnv1n(v.text ? v.text : "", v.text_len);
         if (k == KIND_BINARY) return v.flag ? 1u : 0u;
+        if (k == KIND_MEDIA_PLAYER) {
+            uint8_t b[9];
+            memcpy(b, &v.num, 4);
+            memcpy(b + 4, &v.num2, 4);
+            b[8] = v.flag ? 1 : 0;
+            return fnv1n((const char*)b, sizeof(b));
+        }
         uint32_t bits;
         memcpy(&bits, &v.num, 4);
         return bits;
