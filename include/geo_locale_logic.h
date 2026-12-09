@@ -28,12 +28,12 @@ static const uint32_t RETRY_MIN_MS = 5u * 60u * 1000u;    // first retry after a
 static const uint32_t RETRY_MAX_MS = 60u * 60u * 1000u;   // retry ceiling
 
 struct IpGeo {
-    bool ok;
-    float lat, lon;
-    char city[48];
-    char iana[48];
-    char country[3];
-    int32_t offsetSec;
+    bool ok = false;
+    float lat = 0.0f, lon = 0.0f;
+    char city[48] = {};
+    char iana[48] = {};
+    char country[3] = {};
+    int32_t offsetSec = 0;
 };
 
 inline bool validIana(const char* s) {
@@ -85,7 +85,6 @@ inline bool parseIpApi(const char* json, size_t len, IpGeo& out) {
     const char* city = doc["city"] | "";
 
     IpGeo r;
-    memset(&r, 0, sizeof(r));
     r.ok = true;
     r.lat = lat;
     r.lon = lon;
