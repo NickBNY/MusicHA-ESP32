@@ -177,7 +177,8 @@ inline const char* outcomeText(Outcome o) {
 }
 // ── One-button reconnect gate ───────────────────────────────────────────────
 // One run at a time and a cool-down after the last one ended. Wrap-safe: ages
-// are signed 32-bit differences, so millis() wrapping (49.7 days) changes nothing.
+// are unsigned 32-bit differences, so millis() wrapping (49.7 days) changes nothing
+// and an idle age above 2^31 ms (24.8 days) is still read as long ago.
 enum GateVerdict { GATE_GO, GATE_BUSY, GATE_COOLDOWN };
 struct ReconnectGate {
     bool     running;
@@ -186,7 +187,10 @@ struct ReconnectGate {
     ReconnectGate() : running(false), haveEnd(false), endedMs(0) {}
     GateVerdict tryStart(uint32_t now, uint32_t cooldownMs) {
         if (running) return GATE_BUSY;
-        if (haveEnd && (int32_t)(now - endedMs) < (int32_t)cooldownMs) return GATE_COOLDOWN;
+        if (haveEnd) {
+            const uint32_t age = now - endedMs;
+            if (age < cooldownMs) return GATE_COOLDOWN;
+        }
         running = true;
         return GATE_GO;
     }
@@ -194,8 +198,8 @@ struct ReconnectGate {
     // Whole seconds left of the cool-down, 0 when none.
     uint32_t cooldownLeftS(uint32_t now, uint32_t cooldownMs) const {
         if (!haveEnd) return 0;
-        const int32_t left = (int32_t)cooldownMs - (int32_t)(now - endedMs);
-        return left > 0 ? (uint32_t)((left + 999) / 1000) : 0;
+        const uint32_t age = now - endedMs;
+        return age < cooldownMs ? (cooldownMs - age + 999) / 1000 : 0;
     }
 };
 }  // namespace wifi_creds

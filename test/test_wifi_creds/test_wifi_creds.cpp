@@ -180,6 +180,20 @@ void test_gate_survives_millis_wrap(void) {
     TEST_ASSERT_EQUAL(GATE_COOLDOWN, g.tryStart(0x00000100u, 5000));   // 512 ms after, across the wrap
     TEST_ASSERT_EQUAL(GATE_GO, g.tryStart(0x00001400u, 5000));          // 5.4 s after
 }
+void test_gate_long_idle_age_is_go(void) {
+    ReconnectGate g;
+    g.tryStart(1000, 5000);
+    g.end(1000);
+    TEST_ASSERT_EQUAL(GATE_GO, g.tryStart(1000u + 0x90000000u, 5000));   // 41 days idle
+    TEST_ASSERT_EQUAL_UINT32(0, g.cooldownLeftS(1000u + 0x90000000u, 5000));
+}
+void test_gate_short_age_across_wrap_stays_cooldown(void) {
+    ReconnectGate g;
+    g.tryStart(0xFFFFFC00u, 5000);
+    g.end(0xFFFFFC00u);
+    TEST_ASSERT_EQUAL(GATE_COOLDOWN, g.tryStart(0x00000400u, 5000));     // 2 s after, across the wrap
+    TEST_ASSERT_EQUAL_UINT32(3, g.cooldownLeftS(0x00000400u, 5000));
+}
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_first_save_writes_pair_and_check);
@@ -199,5 +213,7 @@ int main(int, char**) {
     RUN_TEST(test_outcome_text);
     RUN_TEST(test_gate_busy_and_cooldown);
     RUN_TEST(test_gate_survives_millis_wrap);
+    RUN_TEST(test_gate_long_idle_age_is_go);
+    RUN_TEST(test_gate_short_age_across_wrap_stays_cooldown);
     return UNITY_END();
 }
