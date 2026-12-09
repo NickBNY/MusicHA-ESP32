@@ -39,8 +39,13 @@ static void refreshNetworkRow() {
     const char* text = netSupervisorStatus();
     // Gold for anything but "OK", the way the restart list marks what to report.
     const bool ok = strcmp(text, "Network: OK") == 0;
-    lv_label_set_text(s_net_status, text);
-    lv_obj_set_style_text_color(s_net_status, ok ? AMB_TEXT2 : AMB_ACCENT, 0);
+    // With the network fine, show the speaker link when it is not OK.
+    char link[40];
+    link[0] = 0;
+    const bool linkBad = ok && sonosLinkState() != 0;
+    if (linkBad) sonosLinkSummary(link, sizeof(link));
+    lv_label_set_text(s_net_status, linkBad && link[0] ? link : text);
+    lv_obj_set_style_text_color(s_net_status, (ok && !linkBad) ? AMB_TEXT2 : AMB_ACCENT, 0);
 }
 // ── Recent restarts (reboot_log.h) ──────────────────────────────────────────
 // One row per history slot, built once and filled on every visit. Filled late on

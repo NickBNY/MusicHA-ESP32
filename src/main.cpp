@@ -1057,6 +1057,13 @@ void logHeapStatus() {
         soap_total += ov;
         telemetry::lastSoapPerMin = (uint32_t)(((uint64_t)soap_total * 60000u) / el);
         Serial.printf(" soap/min:%u (unnamed:%u)\n", (unsigned)telemetry::lastSoapPerMin, (unsigned)ov);
+        {
+            const SonosLinkStats ls = sonosLinkStats();
+            Serial.printf("[PERF] link state:%u age:%us losses:%u recoveries:%u probe_fails:%u resolves:%u ignored:%u\n",
+                          (unsigned)sonosLinkState(), (unsigned)sonosLinkAgeS(), (unsigned)ls.losses,
+                          (unsigned)ls.reconnects, (unsigned)ls.probe_fails, (unsigned)ls.resolves,
+                          (unsigned)ls.ignored);
+        }
         Serial.printf("[PERF] DMA min:%uKB largest:%uKB\n",
                       (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_DMA) / 1024),
                       (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_DMA) / 1024));

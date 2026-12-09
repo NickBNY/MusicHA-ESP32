@@ -79,6 +79,13 @@ enum EntityId : uint8_t {
     E_SOAP_MIN,
     E_DMA_MIN,
     E_PSRAM_MIN,
+    // Speaker link (sonos_link_logic.h), appended again; valid in every build.
+    E_SPEAKER_LINK,
+    E_LINK_AGE,
+    E_LINK_LOSSES,
+    E_LINK_RECONNECTS,
+    E_LINK_PROBE_FAILS,
+    E_LINK_RESOLVES,
     E_COUNT
 };
 
@@ -135,6 +142,12 @@ static const EntityDef kEntities[E_COUNT] = {
     {"soap_per_min",       "Sonos requests per minute",  KIND_SENSOR, "",  "",          SC_MEASUREMENT,      0, CAT_DIAGNOSTIC, RULE_PERIODIC},
     {"dma_min",            "DMA minimum",        KIND_SENSOR, "kB",  "",                SC_MEASUREMENT,      0, CAT_DIAGNOSTIC, RULE_MEMORY},
     {"psram_min",          "PSRAM minimum",      KIND_SENSOR, "kB",  "",                SC_MEASUREMENT,      0, CAT_DIAGNOSTIC, RULE_MEMORY},
+    {"speaker_link",       "Speaker link",       KIND_TEXT,   "",    "",                SC_NONE,             0, CAT_DIAGNOSTIC, RULE_TEXT},
+    {"link_age",           "Speaker link age",   KIND_SENSOR, "s",   "duration",        SC_MEASUREMENT,      0, CAT_DIAGNOSTIC, RULE_PERIODIC},
+    {"link_losses",        "Speaker link losses", KIND_SENSOR, "",   "",                SC_TOTAL_INCREASING, 0, CAT_DIAGNOSTIC, RULE_CHANGE},
+    {"link_reconnects",    "Speaker link recoveries", KIND_SENSOR, "", "",              SC_TOTAL_INCREASING, 0, CAT_DIAGNOSTIC, RULE_CHANGE},
+    {"link_probe_fails",   "Speaker probe failures", KIND_SENSOR, "", "",               SC_TOTAL_INCREASING, 0, CAT_DIAGNOSTIC, RULE_CHANGE},
+    {"link_resolves",      "Speaker re-resolves", KIND_SENSOR, "",   "",                SC_TOTAL_INCREASING, 0, CAT_DIAGNOSTIC, RULE_CHANGE},
 };
 // clang-format on
 
@@ -181,6 +194,12 @@ struct HaSnapshot {
     uint32_t soap_per_min;      // DEBUG_DMA_TELEMETRY builds only
     uint32_t dma_min;           // bytes, lowest free DMA heap since boot; pushed as kB
     uint32_t psram_min;         // bytes, lowest free PSRAM since boot; pushed as kB
+    char speaker_link[32];      // e.g. "Speaker: reconnecting 12 s"
+    uint32_t link_age_s;
+    uint32_t link_losses;
+    uint32_t link_reconnects;
+    uint32_t link_probe_fails;
+    uint32_t link_resolves;
     // bit (1ull << EntityId). 64 bits wide: E_COUNT passed 32 with the telemetry
     // entities, and a 32-bit shift by 32 or more is undefined behaviour.
     uint64_t valid;
@@ -254,6 +273,12 @@ inline Value valueOf(const HaSnapshot& s, int id) {
         case E_SOAP_MIN: v.num = (float)s.soap_per_min; break;
         case E_DMA_MIN: v.num = roundKb(s.dma_min); break;
         case E_PSRAM_MIN: v.num = roundKb(s.psram_min); break;
+        case E_SPEAKER_LINK: v.text = s.speaker_link; break;
+        case E_LINK_AGE: v.num = (float)s.link_age_s; break;
+        case E_LINK_LOSSES: v.num = (float)s.link_losses; break;
+        case E_LINK_RECONNECTS: v.num = (float)s.link_reconnects; break;
+        case E_LINK_PROBE_FAILS: v.num = (float)s.link_probe_fails; break;
+        case E_LINK_RESOLVES: v.num = (float)s.link_resolves; break;
         default: v.missing = true; break;
     }
     if (v.text) v.text_len = utf8TruncateBytes(v.text, kTextMax);

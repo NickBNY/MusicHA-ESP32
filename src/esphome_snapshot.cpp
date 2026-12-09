@@ -190,6 +190,16 @@ static void fillDebug(HaSnapshot& s) {
     s.supervisor_actions = netSupervisorActions();
     s.setValid(E_SUPERVISOR_STATE, true);
     s.setValid(E_SUPERVISOR_ACTIONS, true);
+    char link[sizeof(s.speaker_link)];
+    sonosLinkSummary(link, sizeof(link));
+    copyText(s.speaker_link, sizeof(s.speaker_link), link);
+    const SonosLinkStats ls = sonosLinkStats();
+    s.link_age_s = sonosLinkAgeS();
+    s.link_losses = ls.losses;
+    s.link_reconnects = ls.reconnects;
+    s.link_probe_fails = ls.probe_fails;
+    s.link_resolves = ls.resolves;
+    for (int i = E_SPEAKER_LINK; i <= E_LINK_RESOLVES; i++) s.setValid(i, true);
     // Lowest free DMA and PSRAM seen since boot: the low-water marks the free figures
     // above cannot show between samples.
     s.dma_min   = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_DMA);

@@ -128,8 +128,8 @@ void tearDown(void) {}
 
 void test_entity_counts(void) {
     TEST_ASSERT_EQUAL_INT(6, entityCount(false));
-    TEST_ASSERT_EQUAL_INT(36, entityCount(true));
-    TEST_ASSERT_EQUAL_INT(36, (int)E_COUNT);
+    TEST_ASSERT_EQUAL_INT(42, entityCount(true));
+    TEST_ASSERT_EQUAL_INT(42, (int)E_COUNT);
 }
 
 void test_entity_keys_unique_and_fnv1(void) {
