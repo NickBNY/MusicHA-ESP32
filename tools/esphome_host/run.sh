@@ -6,6 +6,11 @@
 #   bash tools/esphome_host/run.sh [hold-seconds [quiet-hold-seconds]]
 #   defaults: 25 s hold with pushes, 45 s hold on the idle (--quiet) run
 #
+# Modes: no-debug, debug, quiet (plaintext, control off); control (Noise, control
+# on, Restart opt-in, FakeSonos command log, 45 s idle hold); control-wrongkey
+# (wrong key, plaintext client, right key without the Restart opt-in). The Noise
+# keys are random per run and only live in the process list and /tmp.
+#
 # Everything generated (venv, binary, logs) lives in /tmp, never in the repo.
 set -euo pipefail
 
@@ -94,7 +99,39 @@ run_mode() {
     SERVER_PID=""
 }
 
+# run_control <label> <client-subcommand> <server args...> -- <client args...>
+# Starts the server with --control and runs one control client scenario against it.
+run_control() {
+    local label="$1" sub="$2"
+    shift 2
+    local sargs=() cargs=()
+    while [ $# -gt 0 ] && [ "$1" != "--" ]; do sargs+=("$1"); shift; done
+    [ $# -gt 0 ] && shift
+    cargs=("$@")
+    local tcp out err
+    tcp="$(free_port)"
+    out="$LOGDIR/server-$label.out"
+    err="$LOGDIR/server-$label.err"
+    : >"$out"
+    : >"$err"
+    "$BIN" "$tcp" --control --psk "$PSK" ${sargs[@]+"${sargs[@]}"} >"$out" 2>"$err" &
+    SERVER_PID=$!
+    for _ in $(seq 1 50); do
+        grep -q '^READY$' "$out" && break
+        kill -0 "$SERVER_PID" 2>/dev/null || { echo "FAIL: server exited early"; cat "$err"; return 1; }
+        sleep 0.1
+    done
+    grep -q '^READY$' "$out" || { echo "FAIL: server never printed READY"; return 1; }
+    echo "=== mode: $label ==="
+    "$PY" tools/esphome_host/check_client.py "$sub" --port "$tcp" --psk "$PSK" --log "$err" ${cargs[@]+"${cargs[@]}"}
+    cleanup
+    SERVER_PID=""
+}
+PSK="$("$PY" -c "import base64, os; print(base64.b64encode(os.urandom(32)).decode())")"
+WRONG_PSK="$("$PY" -c "import base64, os; print(base64.b64encode(os.urandom(32)).decode())")"
 run_mode no-debug
 run_mode debug --debug
 run_mode quiet --quiet
-echo "ALL PASS: no-debug (6 entities), debug (30 entities), keepalive Ping, mDNS reply"
+run_control control control --restart -- --version "$VERSION" --hold "$QUIET_HOLD"
+run_control control-wrongkey reject -- --wrong-psk "$WRONG_PSK"
+echo "ALL PASS: no-debug (8 entities), debug (38 entities), keepalive Ping, mDNS reply, control (Noise, 34 entities, commands, rate limit, idle hold), control-wrongkey (wrong key and plaintext rejected, no Restart without opt-in)"
