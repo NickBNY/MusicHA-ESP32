@@ -284,6 +284,27 @@ void clockRequestWeatherRefresh();
 extern bool clock_weather_enabled;   // true = show weather widget
 extern int  clock_weather_city_idx;  // Index into CLOCK_CITIES[], OR == CLOCK_CITY_COUNT for custom location (issue #74)
 extern bool clock_wx_fahrenheit;     // true = imperial: temps in °F and wind in mph
+// Geo-locale (design: time zone and units from the IP location, manual override).
+extern int  clock_tz_mode;           // 0 = Automatic (cached IP zone), 1 = Manual (clock_tz_idx)
+extern int  clock_unit_mode;         // 0 = Automatic, 1 = Imperial, 2 = Metric
+extern bool clock_geo_enabled;       // master switch: false = ip-api.com is never contacted
+extern bool clock_12h_unset;         // true until a 12/24 h choice exists (set by geoLocaleLoad)
+struct GeoLocaleStatus {
+    bool     enabled;                // master switch
+    bool     have_cache;             // a confirmed answer is cached
+    bool     last_failed;            // the most recent lookup failed
+    bool     pending;                // a changed answer awaits its confirming second lookup
+    bool     imperial;               // effective units
+    char     iana[48];
+    char     country[3];
+    char     city[48];
+    uint32_t checked_epoch;          // epoch seconds of the last confirmed answer, 0 = unknown
+};
+void geoLocaleLoad();                // NVS read + migration; call once after the clock prefs load
+void geoApplyEffective();            // set TZ and units from mode + cache; no NVS, any task
+void geoLocaleBegin();               // apply cache and start the 60 s scheduler (once, from deferredDiscoveryTask)
+void geoLocaleRequest(bool user);    // flag a lookup; returns immediately
+void geoLocaleStatus(GeoLocaleStatus& out);  // RAM snapshot, no network
 // Wind speed unit follows the temperature unit: Imperial pairs °F with mph.
 inline const char* clockWindUnit() { return clock_wx_fahrenheit ? "mph" : "km/h"; }
 

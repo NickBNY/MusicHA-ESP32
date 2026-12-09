@@ -678,6 +678,23 @@
 #define NVS_KEY_CLOCK_WX_CUSTOM_LAT  "clk_wx_clat"
 #define NVS_KEY_CLOCK_WX_CUSTOM_LON  "clk_wx_clon"
 #define NVS_KEY_CLOCK_WX_CUSTOM_NAME "clk_wx_cnam"  // optional display name for the clock saver screen
+// Geo-locale (time zone and units from the IP location). All keys <= 15 chars.
+#define NVS_KEY_CLOCK_TZ_MODE    "clk_tzmode"   // 0 = Automatic, 1 = Manual
+#define NVS_KEY_CLOCK_UNIT_MODE  "clk_unitmode" // 0 = Automatic, 1 = Imperial, 2 = Metric
+#define NVS_KEY_GEO_ENABLED      "clk_geo_en"   // master switch: look up location from IP
+#define NVS_KEY_GEO_IANA         "clk_geo_iana"
+#define NVS_KEY_GEO_POSIX        "clk_geo_posix"
+#define NVS_KEY_GEO_COUNTRY      "clk_geo_cc"
+#define NVS_KEY_GEO_TS           "clk_geo_ts"   // epoch seconds of the last confirmed answer (0 = clock not set)
+#define NVS_KEY_GEO_CITY         "clk_geo_city"
+#define GEO_DEFAULT_ENABLED      1
+#define GEO_FIRST_DELAY_MS       20000UL        // first lookup this long after the geo timer starts
+#define GEO_TIMER_PERIOD_MS      60000UL        // geo scheduler tick
+#define GEO_TASK_STACK           6144           // internal stack: the task touches NVS
+#define GEO_TASK_GUARD_MS        60000UL        // one-shot guard flag expiry
+#define GEO_FETCH_BUDGET_MS      8000UL         // wall-clock budget for the HTTP read
+#define GEO_RESPONSE_MAX         768            // bytes read from ip-api.com
+#define GEO_NVS_REWRITE_SEC      (6UL * 3600UL) // min spacing of timestamp-only NVS writes
 
 // =============================================================================
 // SDIO CRASH DEFENCE (ESP32-P4 + ESP32-C6 SDIO architecture)

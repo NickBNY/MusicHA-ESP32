@@ -19,6 +19,11 @@
 #include "clock_face.h"
 #include "ui_text_cache.h"
 #include "nocturne.h"
+#include "geo_locale_logic.h"   // one translation unit only: tz_table.h defines static arrays
+#include "net_supervisor_logic.h"
+#include "sonos_sync.h"
+#include <freertos/timers.h>
+#include <time.h>
 
 LV_FONT_DECLARE(lv_font_weathericons_80);
 LV_FONT_DECLARE(lv_font_weathericons_32);
@@ -619,8 +624,341 @@ static void clock_tick_cb(lv_timer_t* /*timer*/) {
 }
 
 // ============================================================================
+// Geo-locale engine: time zone and units from the IP location.
+//
+// geoFetch() is the ONLY code that talks to ip-api.com. It does no NVS access, so
+// it is safe on clockBgTask's PSRAM stack. Everything that persists (geoApplyResult,
+// geoLocaleLoad) runs on an internal stack: the one-shot "GeoLoc" task or the main task.
+// ============================================================================
+int  clock_tz_mode     = 0;     // 0 = Automatic, 1 = Manual
+int  clock_unit_mode   = 0;     // 0 = Automatic, 1 = Imperial, 2 = Metric
+bool clock_geo_enabled = (bool)GEO_DEFAULT_ENABLED;
+bool clock_12h_unset   = false;
+
+struct GeoCache {
+    bool     have;
+    char     iana[48];
+    char     posix[64];
+    char     cc[3];
+    char     city[48];
+    uint32_t ts;       // epoch seconds of the last confirmed answer, 0 = unknown
+    uint32_t nvs_ts;   // epoch seconds of the last timestamp write to NVS
+};
+struct GeoSlot {       // shared lat/lon/city for the weather Auto-detect branch
+    bool  valid;
+    float lat, lon;
+    char  city[48];
+};
+static GeoCache   geo_cache;
+static GeoSlot    geo_slot;
+static char       geo_pending_key[56];
+static bool       geo_last_failed = false;
+static portMUX_TYPE geo_mux = portMUX_INITIALIZER_UNLOCKED;   // copy in/out only, never blocks
+
+static volatile bool geo_task_running = false;
+static uint32_t      geo_task_since   = 0;     // millis() | 1 while the task runs
+static volatile bool geo_req_flag     = false; // scheduled-style request (IP change)
+static volatile bool geo_req_user     = false; // Refresh now
+static uint32_t      geo_next_at      = 0;
+static uint8_t       geo_failures     = 0;
+static uint32_t      geo_last_ip      = 0;
+static uint32_t      geo_last_gw      = 0;
+static TimerHandle_t geo_timer        = nullptr;
+static bool          geo_begun        = false;
+
+static uint32_t geoNowEpoch() {
+    time_t t = time(nullptr);
+    return t > 1600000000 ? (uint32_t)t : 0;   // 0 while SNTP has not set the clock
+}
+
+// The single ip-api.com request. abortFlag may be nullptr.
+static bool geoFetch(geo::IpGeo& out, volatile bool* abortFlag) {
+    if (!sdioPreWait("GEO", 0, abortFlag)) return false;
+    if (xSemaphoreTake(network_mutex, pdMS_TO_TICKS(5000)) != pdTRUE) {
+        Serial.println("[GEO] No mutex for IP-locate");
+        return false;
+    }
+    if (abortFlag && *abortFlag) { xSemaphoreGive(network_mutex); return false; }
+    char buf[GEO_RESPONSE_MAX + 1];
+    size_t n = 0;
+    {
+        WiFiClient client;
+        HTTPClient http;
+        http.setTimeout(GEO_FETCH_BUDGET_MS);
+        http.useHTTP10(true);   // no chunked framing: the body is the JSON
+        if (http.begin(client, "http://ip-api.com/json?fields=status,lat,lon,city,timezone,countryCode,offset")) {
+            int code = http.GET();
+            if (code == HTTP_CODE_OK) {
+                WiFiClient* s = http.getStreamPtr();
+                const uint32_t t0 = millis();
+                while (s && n < GEO_RESPONSE_MAX && !netsup::overBudget(millis(), t0, GEO_FETCH_BUDGET_MS)) {
+                    int avail = s->available();
+                    if (avail > 0) {
+                        size_t want = (size_t)avail;
+                        if (want > GEO_RESPONSE_MAX - n) want = GEO_RESPONSE_MAX - n;
+                        int r = s->readBytes(buf + n, want);
+                        if (r > 0) n += (size_t)r;
+                    } else if (!s->connected()) {
+                        break;
+                    } else {
+                        vTaskDelay(pdMS_TO_TICKS(10));
+                    }
+                }
+            } else {
+                Serial.printf("[GEO] IP-locate HTTP %d\n", code);
+            }
+            http.end();
+            client.stop();
+        }
+    }
+    last_network_end_ms = millis();
+    xSemaphoreGive(network_mutex);
+    if (n == 0) return false;
+    buf[n] = '\0';
+    return geo::parseIpApi(buf, n, out);
+}
+
+static void geoSlotPut(const geo::IpGeo& g) {
+    portENTER_CRITICAL(&geo_mux);
+    geo_slot.valid = true;
+    geo_slot.lat = g.lat;
+    geo_slot.lon = g.lon;
+    strlcpy(geo_slot.city, g.city, sizeof(geo_slot.city));
+    portEXIT_CRITICAL(&geo_mux);
+}
+
+static bool geoSlotGet(float& lat, float& lon, char* city, size_t n) {
+    bool ok;
+    portENTER_CRITICAL(&geo_mux);
+    ok = geo_slot.valid;
+    if (ok) {
+        lat = geo_slot.lat;
+        lon = geo_slot.lon;
+        strlcpy(city, geo_slot.city, n);
+    }
+    portEXIT_CRITICAL(&geo_mux);
+    return ok;
+}
+
+// Sets TZ and units from mode + cache. No NVS, no network: callable from any task.
+// setenv/tzset run every call: configTime() resets TZ, so the callers rely on this
+// being unconditional (the old call sites were).
+void geoApplyEffective() {
+    GeoCache c;
+    portENTER_CRITICAL(&geo_mux);
+    c = geo_cache;
+    portEXIT_CRITICAL(&geo_mux);
+    int idx = clock_tz_idx;
+    if (idx < 0 || idx >= CLOCK_ZONES_COUNT) idx = 0;
+    const char* posix = CLOCK_ZONES[idx].posix;
+    if (clock_tz_mode == 0 && c.have && c.posix[0]) posix = c.posix;
+    setenv("TZ", posix, 1);
+    tzset();
+    const bool imperial = geo::unitsEffective(clock_unit_mode, c.have, geo::isImperialCountry(c.cc));
+    if (imperial != clock_wx_fahrenheit) {
+        clock_wx_fahrenheit = imperial;
+        clock_wx_valid = false;
+        clock_weather_needs_refetch = true;
+    }
+}
+
+// Reads NVS and migrates old installs. Main task / internal stack only.
+void geoLocaleLoad() {
+    clock_geo_enabled = wifiPrefs.getBool(NVS_KEY_GEO_ENABLED, (bool)GEO_DEFAULT_ENABLED);
+    if (wifiPrefs.isKey(NVS_KEY_CLOCK_TZ_MODE)) {
+        clock_tz_mode = wifiPrefs.getInt(NVS_KEY_CLOCK_TZ_MODE, 0) == 1 ? 1 : 0;
+    } else {
+        clock_tz_mode = wifiPrefs.isKey(NVS_KEY_CLOCK_TZ) ? 1 : 0;   // a saved zone stays Manual
+        wifiPrefs.putInt(NVS_KEY_CLOCK_TZ_MODE, clock_tz_mode);
+    }
+    if (wifiPrefs.isKey(NVS_KEY_CLOCK_UNIT_MODE)) {
+        int m = wifiPrefs.getInt(NVS_KEY_CLOCK_UNIT_MODE, 0);
+        clock_unit_mode = (m >= 0 && m <= 2) ? m : 0;
+    } else {
+        clock_unit_mode = wifiPrefs.isKey(NVS_KEY_CLOCK_WEATHER_FAHR)
+                              ? (wifiPrefs.getBool(NVS_KEY_CLOCK_WEATHER_FAHR, false) ? 1 : 2)
+                              : 0;
+        wifiPrefs.putInt(NVS_KEY_CLOCK_UNIT_MODE, clock_unit_mode);
+    }
+    clock_12h_unset = !wifiPrefs.isKey(NVS_KEY_CLOCK_12H);
+    if (clock_unit_mode != 0) clock_wx_fahrenheit = (clock_unit_mode == 1);
+
+    GeoCache c;
+    memset(&c, 0, sizeof(c));
+    if (wifiPrefs.isKey(NVS_KEY_GEO_IANA))    wifiPrefs.getString(NVS_KEY_GEO_IANA,    c.iana,  sizeof(c.iana));
+    if (wifiPrefs.isKey(NVS_KEY_GEO_POSIX))   wifiPrefs.getString(NVS_KEY_GEO_POSIX,   c.posix, sizeof(c.posix));
+    if (wifiPrefs.isKey(NVS_KEY_GEO_COUNTRY)) wifiPrefs.getString(NVS_KEY_GEO_COUNTRY, c.cc,    sizeof(c.cc));
+    if (wifiPrefs.isKey(NVS_KEY_GEO_CITY))    wifiPrefs.getString(NVS_KEY_GEO_CITY,    c.city,  sizeof(c.city));
+    c.ts = wifiPrefs.getUInt(NVS_KEY_GEO_TS, 0);
+    c.nvs_ts = c.ts;
+    c.have = c.iana[0] && c.posix[0] && strlen(c.cc) == 2;
+    portENTER_CRITICAL(&geo_mux);
+    geo_cache = c;
+    portEXIT_CRITICAL(&geo_mux);
+    Serial.printf("[GEO] tz_mode=%d unit_mode=%d enabled=%d cache=%s %s\n", clock_tz_mode, clock_unit_mode,
+                  clock_geo_enabled ? 1 : 0, c.have ? c.iana : "none", c.have ? c.cc : "");
+}
+
+// Geo task only (internal stack, NVS allowed). Returns false when the answer is unusable.
+// `confirm` is set when the answer differs from the cache and awaits a second lookup.
+static bool geoApplyResult(const geo::IpGeo& g, bool& confirm) {
+    confirm = false;
+    char posix[64];
+    if (!geo::resolvePosix(g.iana, g.offsetSec, posix, sizeof(posix))) return false;
+    geoSlotPut(g);
+    char key[56];
+    geo::makeKey(g.iana, g.country, key, sizeof(key));
+    GeoCache c;
+    portENTER_CRITICAL(&geo_mux);
+    c = geo_cache;
+    portEXIT_CRITICAL(&geo_mux);
+    char cachedKey[56];
+    geo::makeKey(c.iana, c.cc, cachedKey, sizeof(cachedKey));
+    const uint32_t nowE = geoNowEpoch();
+    const uint32_t age = (c.have && c.ts && nowE) ? (uint32_t)(nowE - c.ts) : 0;
+    const geo::Verdict v = geo::decide(c.have, cachedKey, geo_pending_key, key, age);
+
+    if (v == geo::Verdict::Confirm) {
+        portENTER_CRITICAL(&geo_mux);
+        strlcpy(geo_pending_key, key, sizeof(geo_pending_key));
+        portEXIT_CRITICAL(&geo_mux);
+        confirm = true;
+        Serial.printf("[GEO] Changed answer %s held for confirmation\n", key);
+        return true;
+    }
+    if (v == geo::Verdict::Apply) {
+        portENTER_CRITICAL(&geo_mux);
+        geo_cache.have = true;
+        strlcpy(geo_cache.iana, g.iana, sizeof(geo_cache.iana));
+        strlcpy(geo_cache.posix, posix, sizeof(geo_cache.posix));
+        strlcpy(geo_cache.cc, g.country, sizeof(geo_cache.cc));
+        strlcpy(geo_cache.city, g.city, sizeof(geo_cache.city));
+        geo_cache.ts = nowE;
+        geo_cache.nvs_ts = nowE;
+        geo_pending_key[0] = '\0';
+        portEXIT_CRITICAL(&geo_mux);
+        wifiPrefs.putString(NVS_KEY_GEO_IANA, g.iana);
+        wifiPrefs.putString(NVS_KEY_GEO_POSIX, posix);
+        wifiPrefs.putString(NVS_KEY_GEO_COUNTRY, g.country);
+        wifiPrefs.putString(NVS_KEY_GEO_CITY, g.city);
+        wifiPrefs.putUInt(NVS_KEY_GEO_TS, nowE);
+        Serial.printf("[GEO] Applied %s (%s)\n", key, posix);
+    } else {  // Hold: same answer as the cache
+        portENTER_CRITICAL(&geo_mux);
+        geo_pending_key[0] = '\0';
+        if (nowE) geo_cache.ts = nowE;
+        strlcpy(geo_cache.city, g.city, sizeof(geo_cache.city));
+        const uint32_t nvs_ts = geo_cache.nvs_ts;
+        portEXIT_CRITICAL(&geo_mux);
+        if (nowE && (nvs_ts == 0 || (uint32_t)(nowE - nvs_ts) > GEO_NVS_REWRITE_SEC)) {
+            wifiPrefs.putUInt(NVS_KEY_GEO_TS, nowE);   // limits flash wear
+            portENTER_CRITICAL(&geo_mux);
+            geo_cache.nvs_ts = nowE;
+            portEXIT_CRITICAL(&geo_mux);
+        }
+    }
+    // One-time 12/24 h default from the country; a user's saved choice is never touched.
+    if (clock_12h_unset) {
+        clock_12h = geo::default12hCountry(g.country);
+        wifiPrefs.putBool(NVS_KEY_CLOCK_12H, clock_12h);
+        clock_12h_unset = false;
+    }
+    geoApplyEffective();
+    return true;
+}
+
+static int geo_user_tag;   // its address marks a Refresh-now run in the task parameter
+static void geoTask(void* param) {
+    const bool user = (param == &geo_user_tag);
+    if (!clock_geo_enabled) {
+        // switched off while queued: nothing to do
+    } else if (!user && !sonosSyncIdle()) {
+        geo_next_at = millis() + GEO_TIMER_PERIOD_MS;   // panel busy: try again next tick
+    } else {
+        geo::IpGeo g{};
+        bool confirm = false;
+        bool ok = geoFetch(g, nullptr) && geoApplyResult(g, confirm);
+        portENTER_CRITICAL(&geo_mux);
+        geo_last_failed = !ok;
+        portEXIT_CRITICAL(&geo_mux);
+        if (ok) {
+            geo_failures = 0;
+            geo_next_at = millis() + (confirm ? geo::RECHECK_MS : geo::REFRESH_MS);
+        } else {
+            if (geo_failures < 16) geo_failures = geo_failures + 1;
+            geo_next_at = millis() + geo::retryDelayMs(geo_failures);
+            Serial.printf("[GEO] Lookup failed (%u), retry in %lu s\n", (unsigned)geo_failures,
+                          (unsigned long)(geo::retryDelayMs(geo_failures) / 1000UL));
+        }
+    }
+    geo_task_running = false;
+    vTaskDelete(NULL);
+}
+
+// Runs on the timer service task: reads flags, creates the one-shot task, never blocks.
+static void geoTick() {
+    const uint32_t now = millis();
+    if (geo_task_running) {
+        if (!netsup::guardExpired(now, geo_task_since, GEO_TASK_GUARD_MS)) return;
+        Serial.println("[GEO] Task guard expired, clearing");
+        geo_task_running = false;
+    }
+    if (!clock_geo_enabled) return;
+    if (WiFi.status() != WL_CONNECTED) return;
+    const uint32_t ip = (uint32_t)WiFi.localIP();
+    const uint32_t gw = (uint32_t)WiFi.gatewayIP();
+    if (ip == 0) return;
+    if (geo_last_ip != 0 && (ip != geo_last_ip || gw != geo_last_gw)) geo_req_flag = true;
+    geo_last_ip = ip;
+    geo_last_gw = gw;
+    const bool user = geo_req_user;
+    const bool need = clock_tz_mode == 0 || clock_unit_mode == 0 || user;
+    if (!need) return;
+    if (!(user || geo_req_flag || geo::due(now, geo_next_at))) return;
+    geo_task_running = true;
+    geo_task_since = now | 1u;
+    if (xTaskCreatePinnedToCore(geoTask, "GeoLoc", GEO_TASK_STACK, user ? &geo_user_tag : nullptr, 1, nullptr, 1) != pdPASS) {
+        geo_task_running = false;   // retried on the next tick
+        return;
+    }
+    geo_req_flag = false;
+    geo_req_user = false;
+}
+static void geoTimerCb(TimerHandle_t) { geoTick(); }
+static void geoPendCb(void*, uint32_t) { geoTick(); }
+
+void geoLocaleBegin() {
+    if (geo_begun) return;
+    geo_begun = true;
+    geoApplyEffective();   // the cached zone applies immediately
+    geo_next_at = millis() + GEO_FIRST_DELAY_MS;
+    geo_timer = xTimerCreate("GeoTmr", pdMS_TO_TICKS(GEO_TIMER_PERIOD_MS), pdTRUE, nullptr, geoTimerCb);
+    if (geo_timer) xTimerStart(geo_timer, 0);
+}
+
+void geoLocaleRequest(bool user) {
+    if (user) geo_req_user = true; else geo_req_flag = true;
+    if (geo_timer) xTimerPendFunctionCall(geoPendCb, nullptr, 0, 0);   // no wait; the next tick otherwise
+}
+
+void geoLocaleStatus(GeoLocaleStatus& out) {
+    memset(&out, 0, sizeof(out));
+    portENTER_CRITICAL(&geo_mux);
+    out.have_cache = geo_cache.have;
+    strlcpy(out.iana, geo_cache.iana, sizeof(out.iana));
+    strlcpy(out.country, geo_cache.cc, sizeof(out.country));
+    strlcpy(out.city, geo_cache.city, sizeof(out.city));
+    out.checked_epoch = geo_cache.ts;
+    out.last_failed = geo_last_failed;
+    out.pending = geo_pending_key[0] != '\0';
+    portEXIT_CRITICAL(&geo_mux);
+    out.enabled = clock_geo_enabled;
+    out.imperial = clock_wx_fahrenheit;
+}
+
+// ============================================================================
 // Weather fetch — Open-Meteo API (no key, JSON, temp/humidity/wind/hourly).
-// Step 1 (auto-detect only): GET http://ip-api.com/json → lat/lon via plain HTTP.
+// Step 1 (auto-detect only): lat/lon from the shared geo slot or one geoFetch() (plain HTTP).
 // Step 2: HTTPS to api.open-meteo.com → current + next 5 hours.
 // Called from clockBgTask (FreeRTOS context); writes to clock_wx_* globals.
 // ============================================================================
@@ -631,54 +969,30 @@ static void fetchClockWeather() {
     float lat = 0.0f, lon = 0.0f;
 
     if (clock_weather_city_idx == 0) {
-        // Auto-detect: use cached result from earlier this session if available
+        // Auto-detect: this session's cache, then the shared geo slot, then one geoFetch().
+        // With the master switch off ip-api.com is never contacted (weather shows no data).
         if (clock_auto_loc_valid) {
             lat = clock_auto_lat;
             lon = clock_auto_lon;
         } else {
-            // First fetch this session — call ip-api.com (plain HTTP, no TLS)
-            if (!sdioPreWait("CLKWX", 0, &clock_bg_shutdown_requested)) return;
-
-            if (xSemaphoreTake(network_mutex, pdMS_TO_TICKS(5000)) != pdTRUE) {
-                Serial.println("[CLKWX] No mutex for IP-locate");
+            char city[48] = "";
+            if (geoSlotGet(lat, lon, city, sizeof(city))) {
+                // reuse the geo task's answer: no second request
+            } else if (!clock_geo_enabled) {
+                Serial.println("[CLKWX] IP lookup is off: set a city or lat/lon");
                 return;
+            } else {
+                geo::IpGeo g{};
+                if (!geoFetch(g, &clock_bg_shutdown_requested)) { Serial.println("[CLKWX] IP location failed"); return; }
+                geoSlotPut(g);
+                lat = g.lat;
+                lon = g.lon;
+                strlcpy(city, g.city, sizeof(city));
             }
-            if (clock_bg_shutdown_requested) { xSemaphoreGive(network_mutex); return; }
-
-            WiFiClient ip_client;
-            HTTPClient ip_http;
-            ip_http.setTimeout(8000);
-            bool ip_ok = false;
-            if (ip_http.begin(ip_client, "http://ip-api.com/json?fields=lat,lon,city")) {
-                int code = ip_http.GET();
-                if (code == HTTP_CODE_OK) {
-                    DynamicJsonDocument ip_doc(512);
-                    WiFiClient* s = ip_http.getStreamPtr();
-                    if (s && deserializeJson(ip_doc, *s) == DeserializationError::Ok) {
-                        lat = ip_doc["lat"].as<float>();
-                        lon = ip_doc["lon"].as<float>();
-                        if (lat != 0.0f || lon != 0.0f) {
-                            ip_ok = true;
-                            clock_auto_lat = lat;
-                            clock_auto_lon = lon;
-                            clock_auto_loc_valid = true;
-                            // Store city name for display
-                            const char* cn = ip_doc["city"].as<const char*>();
-                            if (cn && cn[0]) {
-                                strlcpy(clock_wx_city_name, cn, sizeof(clock_wx_city_name));
-                            }
-                        }
-                    }
-                } else {
-                    Serial.printf("[CLKWX] IP-locate HTTP %d\n", code);
-                }
-                ip_http.end();
-                ip_client.stop();
-            }
-            last_network_end_ms = millis();
-            xSemaphoreGive(network_mutex);
-
-            if (!ip_ok) { Serial.println("[CLKWX] IP location failed"); return; }
+            clock_auto_lat = lat;
+            clock_auto_lon = lon;
+            clock_auto_loc_valid = true;
+            if (city[0]) strlcpy(clock_wx_city_name, city, sizeof(clock_wx_city_name));
             Serial.printf("[CLKWX] IP location: %.2f, %.2f\n", lat, lon);
         }
     } else if (clock_weather_city_idx == CLOCK_LOC_CUSTOM_IDX) {
@@ -1649,8 +1963,7 @@ void checkClockTrigger() {
             if ((!art_done || !lyrics_done) && !timed_out) return;
 
             // Apply timezone via POSIX TZ string
-            setenv("TZ", CLOCK_ZONES[clock_tz_idx].posix, 1);
-            tzset();
+            geoApplyEffective();
 
             // Pre-populate weather overlay with last known data (bg task refreshes shortly)
             clock_weather_updated = false;

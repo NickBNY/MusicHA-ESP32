@@ -494,6 +494,7 @@ void setup() {
     // Index range: 0..CLOCK_CITY_COUNT-1 = predefined cities (0 = Auto); CLOCK_CITY_COUNT = Custom (issue #74).
     if (clock_weather_city_idx < 0 || clock_weather_city_idx > CLOCK_LOC_CUSTOM_IDX) clock_weather_city_idx = 0;
     clock_wx_fahrenheit    = wifiPrefs.getBool(NVS_KEY_CLOCK_WEATHER_FAHR, (bool)CLOCK_DEFAULT_WEATHER_FAHR);
+    geoLocaleLoad();       // mode keys + migration (isKey) + cached IP zone; may override the unit above
     // Custom location override (#74) — load as String from NVS (text form, full precision),
     // then parse into the atomic float globals the bg task reads. 0.0f = unset.
     {
@@ -568,9 +569,8 @@ void setup() {
         // Start NTP sync (SNTP daemon — no HTTPS, tiny UDP packets)
         configTime(0, 0, "pool.ntp.org", "time.nist.gov");
         // Apply user-selected timezone via POSIX TZ string
-        setenv("TZ", CLOCK_ZONES[clock_tz_idx].posix, 1);
-        tzset();
-        Serial.printf("[NTP] Sync started, TZ=%s\n", CLOCK_ZONES[clock_tz_idx].name);
+        geoApplyEffective();
+        Serial.println("[NTP] Sync started");
     } else {
         if (ssid.length() > 0)
             Serial.println("\n[WIFI] Connection failed - restarting if it stays down (limit 2 per 6 h)");
@@ -784,8 +784,7 @@ void setup() {
         if (WiFi.status() == WL_CONNECTED) {
             Serial.printf("[OTA] WiFi connected — IP: %s\n", WiFi.localIP().toString().c_str());
             configTime(0, 0, "pool.ntp.org", "time.nist.gov");
-            setenv("TZ", CLOCK_ZONES[clock_tz_idx].posix, 1);
-            tzset();
+            geoApplyEffective();
         } else {
             Serial.println("[OTA] WiFi still not connected after 60s — skipping boot OTA");
             wifiPrefs.putBool(NVS_KEY_OTA_PENDING, false);  // clear flag to avoid infinite reboot loop
@@ -945,8 +944,8 @@ static void deferredDiscoveryTask(void* /*param*/) {
     if (!ntp_started) {
         ntp_started = true;
         configTime(0, 0, "pool.ntp.org", "time.nist.gov");
-        setenv("TZ", CLOCK_ZONES[clock_tz_idx].posix, 1);
-        tzset();
+        geoApplyEffective();
+        geoLocaleBegin();
     }
     Serial.println("[SONOS] WiFi now connected - attempting deferred discovery from cache");
     bool loadedFromCache = sonos.tryLoadCachedDevice();
