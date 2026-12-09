@@ -24,8 +24,8 @@ people fetched a file, not how many panels are switched on.
 - **No location in the panel count.** The request above carries no coordinates,
   no postcode and no Wi-Fi survey. The analytics service records the country it
   arrived from, derived from the IP address at its end and then discarded.
-  (The weather widget is separate and does look up an approximate location —
-  see [The weather widget and your location](#the-weather-widget-and-your-location)
+  (The panel separately looks up an approximate location —
+  see [Location lookup](#location-lookup-time-zone-units-weather)
   below.)
 - **No IP address is stored.** GoatCounter uses it to work out the country and
   does not keep it.
@@ -51,34 +51,41 @@ The aggregate numbers are published on the
 breakdown and a firmware-version split. That is the same data you would see; it
 is not shared with anyone else, sold, or used for advertising.
 
-## The weather widget and your location
+## Location lookup (time zone, units, weather)
 
-This is the one other thing worth spelling out, because it is on by default
-when you enable the weather widget and it is not part of the panel count.
+The panel can work out its time zone and whether to show Imperial or Metric units
+from its public IP address. The weather widget uses the same lookup when its
+location is set to **Auto-detect**. This is on by default.
 
-The widget needs coordinates. Its location setting defaults to **Auto-detect**,
-and in that mode the panel asks a third-party service to guess where it is from
-its public IP address:
+The panel asks a third-party service, ip-api.com, to guess where it is:
 
 ```
-GET http://ip-api.com/json?fields=lat,lon,city
+GET http://ip-api.com/json?fields=status,lat,lon,city,timezone,countryCode,offset
 ```
 
-Three things to know about it:
+What to know about it:
 
-- **It is plain HTTP, not HTTPS.** The reply — your approximate latitude,
-  longitude and city — comes back unencrypted and is readable by anything on
-  the path. The request itself contains nothing but the query above; your IP is
-  simply where it came from.
+- **ip-api.com sees your public IP address.** That is how the service works. The
+  request contains nothing else: no device identifier, no account, no Wi-Fi
+  details.
+- **It is plain HTTP, not HTTPS.** The reply (approximate latitude, longitude,
+  city, time zone name and country) comes back unencrypted and is readable by
+  anything on the path.
 - **It is a city-level guess, not your address.** IP geolocation typically
-  resolves to a town or an ISP's regional hub. It is often wrong by miles.
-- **It runs once per screensaver session**, and the result is cached for that
-  session. The coordinates are then sent to Open-Meteo (over HTTPS) to get the
-  forecast, and are never sent to us.
+  resolves to a town or an ISP's regional hub, and is often wrong by miles.
+- **When it runs:** at start-up, about every 24 hours, when the panel's network
+  address changes, and when you tap **Refresh now**. A changed answer is checked
+  a second time before it is used.
+- **Where the result goes:** the panel keeps the zone name, country and city on
+  the device. For weather, the coordinates are sent to Open-Meteo (over HTTPS) to
+  get the forecast. Nothing is sent to us.
 
-**To avoid it entirely:** pick your city, or enter your own coordinates, in
-**Settings → Clock → Weather location**. Any setting other than Auto-detect
-skips the lookup completely. Turning the weather widget off also skips it.
+**To stop it:** turn off **Look up location from IP** in **Settings → Clock →
+Location & units**. The panel then never contacts ip-api.com. Choose a manual time
+zone and manual units there as well, and give weather a city or your own
+coordinates in **Settings → Clock → Weather**. Picking a manual zone and manual
+units alone also stops the lookups for them, but weather on Auto-detect still
+uses the lookup until you choose a city or coordinates.
 
 ## Plex
 
@@ -100,7 +107,7 @@ none of them involve us:
 | Your Sonos speakers | The entire point of the device | Continuously, on your LAN |
 | LRCLIB | Synced lyrics | When a track changes, if lyrics are enabled |
 | Open-Meteo | Weather on the clock screensaver | Periodically, if the widget is on |
-| ip-api.com | Approximate location for that weather lookup, from your IP — **plain HTTP** | Once per screensaver session, only on Auto-detect |
+| ip-api.com | Approximate location, time zone and country from your IP, for automatic time zone, units and weather. **Plain HTTP** | At start-up, about every 24 hours, on network change and on Refresh now; off with the **Look up location from IP** switch |
 | Bing | Daily wallpaper photos for the clock screensaver background | On entry and every few minutes, if photo backgrounds are on |
 | Album art hosts | Cover images, at whatever URL Sonos supplies | Per track |
 | GitHub | Checking for and downloading firmware updates | On an update check, and once a day in the background |

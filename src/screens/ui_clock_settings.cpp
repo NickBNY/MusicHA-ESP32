@@ -1,7 +1,7 @@
 /**
  * Clock Settings Screen — card-based dark theme.
  *
- * Sections grouped into 4 cards (Display, Photo Background, Time Zone, Weather)
+ * Sections grouped into 4 cards (Display, Photo Background, Location & units, Weather)
  * for visual hierarchy and easier scanning vs the previous flat list. Same NVS
  * keys, same callbacks — no behavior change for existing settings.
  *
@@ -282,6 +282,35 @@ static void style_keyboard_dark(lv_obj_t* kb) {
         (lv_style_selector_t)((uint32_t)LV_PART_ITEMS | (uint32_t)LV_STATE_PRESSED));
 }
 
+// Status line for the Location & units card. Reads a RAM snapshot, no network.
+static void geoStatusRefresh(lv_obj_t* lbl) {
+    GeoLocaleStatus st;
+    geoLocaleStatus(st);
+    char buf[160];
+    const char* units = st.imperial ? "imperial" : "metric";
+    if (!st.enabled) {
+        snprintf(buf, sizeof(buf), "Lookup is off");
+    } else if (!st.have_cache) {
+        snprintf(buf, sizeof(buf), st.last_failed ? "Last check failed" : "Not checked yet");
+    } else {
+        char age[24] = "";
+        const time_t now = time(nullptr);
+        if (st.checked_epoch > 0 && now > (time_t)st.checked_epoch) {
+            const long d = (long)(now - (time_t)st.checked_epoch);
+            if (d < 90)         snprintf(age, sizeof(age), "just now");
+            else if (d < 5400)  snprintf(age, sizeof(age), "%ld min ago", d / 60);
+            else if (d < 129600) snprintf(age, sizeof(age), "%ld h ago", d / 3600);
+            else                snprintf(age, sizeof(age), "%ld d ago", d / 86400);
+        }
+        snprintf(buf, sizeof(buf), "%s: %s, %s, %s%s%s%s",
+                 clock_tz_mode == 0 ? "Automatic" : "Detected",
+                 st.iana, st.country, units,
+                 age[0] ? ". Checked " : "", age,
+                 st.last_failed ? ". Last check failed (cached value kept)" : "");
+    }
+    lv_label_set_text(lbl, buf);
+}
+
 // ============================================================================
 // createClockSettingsScreen
 // ============================================================================
@@ -434,33 +463,115 @@ void createClockSettingsScreen() {
         }, LV_EVENT_RELEASED, NULL);
     }
 
-    // ────────────────────────────────────────────────────────────────────────
-    // CARD 3 — Time Zone
+    // CARD 3 — Location & units  (automatic from IP, manual override wins)
     // ────────────────────────────────────────────────────────────────────────
     {
-        lv_obj_t* card = addCard(content, "Time Zone");
+        lv_obj_t* card = addCard(content, "Location & units");
 
-        lv_obj_t* slot_tz = addSettingRow(card, "Timezone",
-                                          "Used for the clock and for sunrise/sunset", false);
+        lv_obj_t* slot_geo = addSettingRow(card, "Look up location from IP",
+            "Sends this device's public IP to ip-api.com over plain HTTP to pick time zone and units. "
+            "Off = never contacted; weather then needs a manual city or lat/lon.", true);
+        lv_obj_t* sw_geo = addSwitch(slot_geo, clock_geo_enabled);
+
+        lv_obj_t* slot_tz = addSettingRow(card, "Time zone",
+                                          "Used for the clock and for sunrise/sunset", true);
+        // Option 0 is "Automatic (from IP)"; manual zones follow, so the selected
+        // index is clock_tz_idx + 1 when the mode is Manual.
         static char tz_opts[4096];
-        tz_opts[0] = '\0';
+        strlcpy(tz_opts, "Automatic (from IP)", sizeof(tz_opts));
         for (int i = 0; i < CLOCK_ZONES_COUNT; i++) {
-            strncat(tz_opts, CLOCK_ZONES[i].name, sizeof(tz_opts) - strlen(tz_opts) - 2);
-            if (i < CLOCK_ZONES_COUNT - 1) {
-                strncat(tz_opts, "\n", sizeof(tz_opts) - strlen(tz_opts) - 1);
-            }
+            strncat(tz_opts, "\n", sizeof(tz_opts) - strlen(tz_opts) - 1);
+            strncat(tz_opts, CLOCK_ZONES[i].name, sizeof(tz_opts) - strlen(tz_opts) - 1);
         }
-        lv_obj_t* dd_tz = makeDropdown(slot_tz, tz_opts, (uint16_t)clock_tz_idx, true);
+        const uint16_t tz_sel = (clock_tz_mode == 0 || clock_tz_idx < 0 || clock_tz_idx >= CLOCK_ZONES_COUNT)
+                                    ? 0 : (uint16_t)(clock_tz_idx + 1);
+        lv_obj_t* dd_tz = makeDropdown(slot_tz, tz_opts, tz_sel, true);
         lv_obj_set_width(dd_tz, SX(240));
         lv_obj_add_event_cb(dd_tz, [](lv_event_t* e) {
             lv_obj_t* dd = (lv_obj_t*)lv_event_get_target(e);
-            clock_tz_idx = (int)lv_dropdown_get_selected(dd);
-            wifiPrefs.putInt(NVS_KEY_CLOCK_TZ, clock_tz_idx);
-            setenv("TZ", CLOCK_ZONES[clock_tz_idx].posix, 1);
-            tzset();
-            Serial.printf("[CLOCK] TZ set to %s (%s)\n",
-                          CLOCK_ZONES[clock_tz_idx].name,
-                          CLOCK_ZONES[clock_tz_idx].posix);
+            const int sel = (int)lv_dropdown_get_selected(dd);
+            if (sel == 0) {
+                clock_tz_mode = 0;
+            } else {
+                clock_tz_mode = 1;
+                clock_tz_idx = sel - 1;
+                wifiPrefs.putInt(NVS_KEY_CLOCK_TZ, clock_tz_idx);
+            }
+            wifiPrefs.putInt(NVS_KEY_CLOCK_TZ_MODE, clock_tz_mode);
+            geoApplyEffective();
+            Serial.printf("[CLOCK] TZ mode=%d idx=%d\n", clock_tz_mode, clock_tz_idx);
+            if (clock_tz_mode == 0) geoLocaleRequest(true);
+        }, LV_EVENT_VALUE_CHANGED, NULL);
+
+        lv_obj_t* slot_units = addSettingRow(card, "Units",
+            "Imperial means °F and mph; Metric means °C and km/h (the UK uses °C)", true);
+        lv_obj_t* dd_units = makeDropdown(slot_units,
+            "Automatic\nImperial (°F, mph)\nMetric (°C, km/h)",
+            (uint16_t)(clock_unit_mode >= 0 && clock_unit_mode <= 2 ? clock_unit_mode : 0), true);
+        lv_obj_set_width(dd_units, SX(240));
+        lv_obj_add_event_cb(dd_units, [](lv_event_t* e) {
+            lv_obj_t* dd = (lv_obj_t*)lv_event_get_target(e);
+            clock_unit_mode = (int)lv_dropdown_get_selected(dd);
+            wifiPrefs.putInt(NVS_KEY_CLOCK_UNIT_MODE, clock_unit_mode);
+            if (clock_unit_mode != 0) {
+                // Keep the legacy key in step so a downgrade still sees the choice.
+                wifiPrefs.putBool(NVS_KEY_CLOCK_WEATHER_FAHR, clock_unit_mode == 1);
+            }
+            geoApplyEffective();   // sets clock_wx_fahrenheit; invalidates weather on change
+            if (clock_unit_mode == 0) geoLocaleRequest(true);
+        }, LV_EVENT_VALUE_CHANGED, NULL);
+
+        // Status line + Refresh now (flag only; the geo task does the work).
+        lv_obj_t* slot_stat = addSettingRow(card, "Status", nullptr, false);
+        lv_obj_t* lbl_stat = lv_label_create(slot_stat);
+        lv_obj_set_style_text_font(lbl_stat, &font_text_14, 0);
+        lv_obj_set_style_text_color(lbl_stat, AMB_ACCENT, 0);
+        lv_obj_set_width(lbl_stat, SX(300));
+        lv_label_set_long_mode(lbl_stat, LV_LABEL_LONG_WRAP);
+        geoStatusRefresh(lbl_stat);
+        // 2 s refresh, RAM snapshot only. Deleted with the label so it never
+        // outlives the screen.
+        lv_timer_t* stat_timer = lv_timer_create([](lv_timer_t* t) {
+            geoStatusRefresh((lv_obj_t*)lv_timer_get_user_data(t));
+        }, 2000, lbl_stat);
+        lv_obj_add_event_cb(lbl_stat, [](lv_event_t* e) {
+            lv_timer_t* t = (lv_timer_t*)lv_event_get_user_data(e);
+            if (t) lv_timer_delete(t);
+        }, LV_EVENT_DELETE, stat_timer);
+
+        lv_obj_t* slot_ref = addSettingRow(card, "Refresh now",
+                                           "Look up location again immediately", false);
+        lv_obj_t* btn_ref = lv_button_create(slot_ref);
+        lv_obj_set_size(btn_ref, SX(110), SY(38));
+        lv_obj_set_style_bg_color(btn_ref, AMB_ACCENT, 0);
+        lv_obj_set_style_bg_color(btn_ref, AMB_RAISED, LV_STATE_DISABLED);
+        lv_obj_set_style_radius(btn_ref, SY(19), 0);
+        lv_obj_set_style_shadow_width(btn_ref, 0, 0);
+        lv_obj_t* lbl_ref = lv_label_create(btn_ref);
+        lv_label_set_text(lbl_ref, "Refresh");
+        lv_obj_set_style_text_font(lbl_ref, &font_text_14, 0);
+        lv_obj_set_style_text_color(lbl_ref, AMB_ON_ACCENT, 0);
+        lv_obj_set_style_text_color(lbl_ref, AMB_TEXT, LV_STATE_DISABLED);
+        lv_obj_center(lbl_ref);
+        if (!clock_geo_enabled) lv_obj_add_state(btn_ref, LV_STATE_DISABLED);
+        lv_obj_add_event_cb(btn_ref, [](lv_event_t* e) {
+            LV_UNUSED(e);
+            geoLocaleRequest(true);
+        }, LV_EVENT_CLICKED, NULL);
+
+        lv_obj_set_user_data(sw_geo, btn_ref);
+        lv_obj_add_event_cb(sw_geo, [](lv_event_t* e) {
+            lv_obj_t* sw = (lv_obj_t*)lv_event_get_target(e);
+            clock_geo_enabled = lv_obj_has_state(sw, LV_STATE_CHECKED);
+            wifiPrefs.putBool(NVS_KEY_GEO_ENABLED, clock_geo_enabled);
+            lv_obj_t* btn = (lv_obj_t*)lv_obj_get_user_data(sw);
+            if (btn) {
+                if (clock_geo_enabled) lv_obj_remove_state(btn, LV_STATE_DISABLED);
+                else                   lv_obj_add_state(btn, LV_STATE_DISABLED);
+            }
+            if (clock_geo_enabled) geoLocaleRequest(true);
+            clock_wx_valid = false;
+            clock_weather_needs_refetch = true;
         }, LV_EVENT_VALUE_CHANGED, NULL);
     }
 
@@ -606,21 +717,6 @@ void createClockSettingsScreen() {
 
         // Apply initial visibility
         update_location_method_visibility(initial_method);
-
-        // ── Temperature unit ────────────────────────────────────────────────
-        lv_obj_t* slot_unit = addSettingRow(card, "Temperature unit",
-                                            "On = Imperial (°F, mph), Off = Metric (°C, km/h)", false);
-        lv_obj_t* sw_fahr = addSwitch(slot_unit, clock_wx_fahrenheit);
-        lv_obj_add_event_cb(sw_fahr, [](lv_event_t* e) {
-            lv_obj_t* sw = (lv_obj_t*)lv_event_get_target(e);
-            clock_wx_fahrenheit = lv_obj_has_state(sw, LV_STATE_CHECKED);
-            wifiPrefs.putBool(NVS_KEY_CLOCK_WEATHER_FAHR, clock_wx_fahrenheit);
-            // Cached values are in the old unit. Invalidate them so no face or the
-            // shelf clock shows e.g. a km/h number labelled mph, and so
-            // clockRequestWeatherRefresh() is not held off by its 15-min cadence.
-            clock_wx_valid = false;
-            clock_weather_needs_refetch = true;
-        }, LV_EVENT_VALUE_CHANGED, NULL);
     }
 
     // ─── Bottom spacer (zero height by default) ─────────────────────────────

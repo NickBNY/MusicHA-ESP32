@@ -25,6 +25,7 @@
 - **Clock, date and weather on the player**: while music plays, the Amber player shows the time, date and current weather above the artwork, in the same style as the clock shelf at the bottom
 - **Wi-Fi indicator**: four signal bars at the top right of the Amber player, and *No Wi-Fi* with a slash when the link is down
 - **Weather** — current conditions and a 6-hour forecast from [Open-Meteo](https://open-meteo.com/), no API key needed. Metric shows °C and km/h; Imperial shows °F and mph
+- **Time zone and units from your location**: the panel picks its time zone and Imperial or Metric from the public IP address, and you can override either by hand. See [Clock settings](/guide/clock-settings)
 - **Three player themes and five clock faces** — see [Themes](/guide/themes)
 - **Auto-dim** — configurable idle timeout and dimmed brightness, down to 1% on the 4-inch. While the clock screensaver is showing, a new track no longer lights the screen up
 - **Night hours** — **Settings → Display** sets a window where the panel rests darker, or fully off, with its own touch-wake brightness. The first touch at night brings the screen up without dismissing the clock, so checking the time in the dark does not throw you into the player
