@@ -306,8 +306,24 @@ void netSupervisorBegin() {
     // Not connected at boot: the clock for the grace period starts at boot (1 ms).
     s_wifi_down_since = (WiFi.status() == WL_CONNECTED) ? 0 : 1;
 }
+// Set by the one-button Wi-Fi reconnect (any task), consumed by the tick.
+static volatile bool s_manual_note = false;
+void netSupervisorNoteManualReconnect() { s_manual_note = true; }
 void netSupervisorTick() {
     const uint32_t now = millis();
+    if (s_manual_note) {
+        s_manual_note = false;
+        // The user is repairing it: end this unhealthy spell, hold the Wi-Fi rungs
+        // for their own cool-down and give the no-Wi-Fi restart a fresh grace.
+        s_ladder.unhealthySince = 0;
+        s_ladder.triedMask = 0;
+        s_ladder.lastRung = R_NONE;
+        s_ladder.lastAt[R_WIFI_RECONNECT] = stamp(now);
+        s_ladder.lastAt[R_WIFI_CYCLE] = stamp(now);
+        s_wifi_down_since = (WiFi.status() == WL_CONNECTED) ? 0 : stamp(now);
+        s_wifi_eligible_since = 0;
+    }
+    wifiPowerSaveEnforce();   // Wi-Fi sleep is never wanted: cheap local check
     wifiBootTick(now);
     if (!sonos_sync::elapsed(now, s_last_eval_ms, SUP_EVAL_MS)) return;
     s_last_eval_ms = now;

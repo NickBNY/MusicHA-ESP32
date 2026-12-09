@@ -291,23 +291,9 @@ void createGeneralScreen() {
             if (l) lv_label_set_text(l, "Restarting...");
             lv_refr_now(NULL);          // paint it before the screen goes dark
 
-            // Quiesce the way the OTA path does before its own restart. The chip
-            // reset itself does not need this, but a task caught mid-SDIO leaves
-            // the C6 in a state the next boot has to recover from - which is the
-            // failure the SDIO defence layers exist to avoid.
-            Serial.println("[MAIN] Restart requested from Settings");
-            rebootNoteCause(reboot_log::CAUSE_USER);
-            sonos.suspendTasks();
-
-            // Backlight off before the reset, not after. Between esp_restart()
-            // and the boot screen's first paint the LCD controller sits in its
-            // power-on state, which on these panels is a flat blue field - so a
-            // restart flashed blue for a couple of seconds. The panel wizard and
-            // the OTA path already do exactly this ("don't flash garbage on the
-            // way down"); the Restart button simply had not copied them.
-            display_set_brightness(0);
-            vTaskDelay(pdMS_TO_TICKS(150));
-            ESP.restart();
+            // Shared with the rail's Restart sheet (ui_sidebar.cpp): flush, quiesce
+            // the Sonos tasks, backlight off (no blue flash), then restart.
+            uiRestartNow("General");
         }, LV_EVENT_CLICKED, NULL);
 
         // ── Network ─────────────────────────────────────────────────────────

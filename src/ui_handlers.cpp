@@ -747,6 +747,7 @@ void ev_wifi_connect(lv_event_t* e) {
 
     WiFi.disconnect();
     vTaskDelay(pdMS_TO_TICKS(100));
+    WiFi.setSleep(false);   // never Wi-Fi power save
     WiFi.begin(selectedSSID.c_str(), pwd);
 
     // Issue #85: stash the entered creds so they still get persisted if this dialog's
@@ -779,28 +780,26 @@ static void wifiConnectFinish() {
     }
 
     if (WiFi.status() == WL_CONNECTED) {
-        // Save credentials to NVS
+        // Saved only now, after the radio associated (issue #85): backup slot first,
+        // then the pair, then a read-back. The password is never logged.
         Serial.printf("[WIFI] Saving credentials to NVS: SSID='%s'\n", selectedSSID.c_str());
-        wifiPrefs.putString("ssid", selectedSSID);
-        wifiPrefs.putString("pass", pwd);
+        const bool saved = wifiCredsSave(selectedSSID.c_str(), pwd);
         wifi_creds_need_save = false;  // issue #85: immediate save done; no deferred persist needed
-
-        // Verify write succeeded
-        String verifySSID = wifiPrefs.getString("ssid", "");
-        String verifyPass = wifiPrefs.getString("pass", "");
-
-        if (verifySSID == selectedSSID && verifyPass == pwd) {
-            Serial.println("[WIFI] Credentials successfully saved and verified in NVS");
-        } else {
-            Serial.println("[WIFI] WARNING: NVS verification failed! Credentials may not persist.");
-        }
-
+        pending_wifi_ssid = ""; pending_wifi_pass = "";
+        Serial.println(saved ? "[WIFI] Credentials saved and verified in NVS"
+                             : "[WIFI] WARNING: NVS verification failed, previous credentials kept");
         String ip = WiFi.localIP().toString();
-        lv_label_set_text_fmt(lbl_wifi_status,
-            MDI_WIFI " Connected to %s  (%s)",
-            selectedSSID.c_str(), ip.c_str());
-        lv_obj_set_style_text_color(lbl_wifi_status, COL_OK, 0);
-
+        if (saved) {
+            lv_label_set_text_fmt(lbl_wifi_status,
+                MDI_WIFI " Connected to %s  (%s)",
+                selectedSSID.c_str(), ip.c_str());
+            lv_obj_set_style_text_color(lbl_wifi_status, COL_OK, 0);
+        } else {
+            lv_label_set_text_fmt(lbl_wifi_status,
+                MDI_ALERT " Connected to %s, but the password could not be saved",
+                selectedSSID.c_str());
+            lv_obj_set_style_text_color(lbl_wifi_status, COL_ERROR, 0);
+        }
         // Hide strip + keyboard, clear password field
         lv_obj_set_hidden(pw_strip, true);
         lv_obj_set_hidden(kb, true);
@@ -809,7 +808,6 @@ static void wifiConnectFinish() {
         // Determine failure reason
         wl_status_t status = WiFi.status();
         const char* reason = "Unknown error";
-
         if (status == WL_CONNECT_FAILED) {
             reason = "Authentication failed - check password";
         } else if (status == WL_NO_SSID_AVAIL) {
@@ -819,12 +817,26 @@ static void wifiConnectFinish() {
         } else if (status == WL_DISCONNECTED) {
             reason = "Connection timeout - check password and try again";
         }
-
-        lv_label_set_text_fmt(lbl_wifi_status, MDI_ALERT " Failed: %s", reason);
+        // A wrong password will never associate, so nothing is left pending. Any other
+        // failure keeps the entered pair pending for a LATE association (issue #85);
+        // it is written only if the link comes up on that same SSID.
+        if (status == WL_CONNECT_FAILED) {
+            wifi_creds_need_save = false;
+            pending_wifi_ssid = ""; pending_wifi_pass = "";
+        }
+        // The saved pair is never touched by a failed attempt. Say what is still saved.
+        const String kept = wifiPrefs.getString(NVS_KEY_SSID, "");
+        if (kept.length() > 0) {
+            lv_label_set_text_fmt(lbl_wifi_status,
+                MDI_ALERT " Could not connect with the new password; still saved: %s",
+                kept.c_str());
+        } else {
+            lv_label_set_text_fmt(lbl_wifi_status, MDI_ALERT " Failed: %s", reason);
+        }
         lv_obj_set_style_text_color(lbl_wifi_status, COL_ERROR, 0);
     }
+    wifiSavedRowRefresh();
 }
-
 // ============================================================================
 // OTA Update Functions
 // ============================================================================

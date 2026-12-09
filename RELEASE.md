@@ -370,6 +370,10 @@ Common workflow: Test with nightly, then promote to stable.
 
 ---
 
+## Wi-Fi power policy
+
+Releases never enable Wi-Fi sleep or any low-power mode. `WiFi.setSleep(false)` runs after every Wi-Fi start or reconnect, the boot log prints `[WIFI] PS: none`, and a compile-time check fails the build if the SDK ever defines `CONFIG_PM_ENABLE` or tickless idle. Expect a few hundred milliwatts more than with modem sleep. Saved Wi-Fi credentials survive updates: only Settings > WiFi > Forget removes them.
+
 ## OTA Update Channels
 
 ### How Channels Work

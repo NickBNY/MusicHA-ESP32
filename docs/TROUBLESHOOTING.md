@@ -270,6 +270,27 @@ Points to check:
 
 Credentials are saved in NVS and survive reboots and firmware updates.
 
+### Your Wi-Fi password stays saved
+
+- The saved network is shown at the top of **Settings > WiFi** ("Saved: name, connected / not connected"). The password is masked; **Show** reveals it until you leave the page.
+- A new password is saved only after the panel has actually joined that network. A failed try (wrong password, out of range, a scan) never changes what is saved. The screen then reads *Could not connect with the new password; still saved: name*.
+- The previous working network is kept in one backup slot. If you saved the wrong network, tap **Use previous** to restore it and rejoin in one step.
+- Only **Forget** (tap twice to confirm) removes the saved network and its backup. Restart, firmware updates and the network supervisor never do.
+- A power cut during a save is detected at the next boot and rolled back to the last working pair.
+- The one thing the app cannot prevent: the Arduino-ESP32 runtime erases the whole NVS partition itself if the partition is damaged or its format version changes. That has not been seen in normal use.
+
+### One-button reconnect
+
+**Settings > WiFi > Reconnect** drops the link and rejoins with the saved credentials, then asks the speaker link to look for the speakers again. It shows *Connected* with IP and signal, or *Wrong password*, *Network not found* or *Timed out*, and never changes the saved credentials. A second tap while it runs is ignored, and there is a 5 second pause between runs. It waits for a running artwork download (up to 8 s) and does not run during a firmware update.
+
+### Restart from any settings page
+
+The **Restart** button at the foot of the left rail (every settings page) opens a sheet: tap **Restart** within 5 seconds to restart, or Cancel. Wi-Fi and speakers reconnect by themselves afterwards. Settings > General > Restart still exists.
+
+### Wi-Fi sleep and low power are never used
+
+This build never enables Wi-Fi power save (`WIFI_PS_NONE`), CPU light sleep, dynamic frequency scaling or automatic light sleep. The panel sets it at every start and reconnect, logs `[WIFI] PS: none` at boot, and the supervisor re-checks the radio every 2 minutes and resets it if anything changed it. Cost: a few hundred milliwatts more than modem sleep, always. Screen dimming still applies.
+
 ### If Wi-Fi does not connect, the panel restarts
 
 When Wi-Fi credentials are saved and the panel stays disconnected, it restarts

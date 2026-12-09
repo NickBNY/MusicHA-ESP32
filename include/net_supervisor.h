@@ -30,3 +30,7 @@ const char* netSupervisorLastAction();
 // Seconds left before a "Wi-Fi did not connect" restart, 0 when none is pending.
 // mainAppTask shows "Wi-Fi not connected, restarting in N s" while this is above 0.
 uint32_t netSupervisorWifiRestartSecs();
+// A manual Wi-Fi reconnect started or ended: the next tick ends the current
+// unhealthy spell, puts the Wi-Fi rungs on their cool-down and restarts the
+// "Wi-Fi did not connect" grace, so the ladder does not fight the user. Any task.
+void netSupervisorNoteManualReconnect();

@@ -168,6 +168,31 @@ bool deferredDiscoveryGuardsHeal(uint32_t now);  // deferred_discovery_running 1
 // wifiFullCycle() pumps LVGL for up to ~32 s and never restarts the chip.
 bool wifiFullCycle();        // stop, drain, reconnect with saved credentials; refused during OTA
 void wifiSoftReconnect();    // WiFi.reconnect(), skipped while a user Wi-Fi op runs
+// ── Saved Wi-Fi credentials, one-button reconnect, no power save ────────────
+// Implemented in src/screens/ui_wifi_screen.cpp. Rules: include/wifi_creds_logic.h.
+// Saves a pair that has just associated (backup slot, read-back, integrity word).
+// mainAppTask only: it writes NVS. False when the write could not be verified.
+bool wifiCredsSave(const char* ssid, const char* pass);
+void wifiSavedRowRefresh();         // repaint the Wi-Fi screen's "Saved:" card (LVGL task)
+void wifiCredsRecover();            // boot: finish or undo a write that power loss cut short
+// checkWiFiReconnect(): writes the entered pair once the link is up on THAT SSID.
+void wifiCredsPersistPendingIfDue();
+// One tap reconnect with the saved credentials. LVGL task only; returns at once and
+// the work runs in a one-shot task. This is the hook for any screen (the player
+// can offer "Reconnect Wi-Fi" while WiFi.status() != WL_CONNECTED).
+enum WifiReconnectStart { WRS_STARTED, WRS_BUSY, WRS_COOLDOWN, WRS_OTA, WRS_NO_CREDS, WRS_NO_MEM };
+WifiReconnectStart uiWifiReconnect();
+bool        uiWifiReconnectRunning();   // any task
+const char* uiWifiReconnectText();      // progress / last result line, LVGL task
+bool        uiWifiReconnectOk();        // last run connected
+// Wi-Fi power save is never used. Re-asserts WIFI_PS_NONE (cheap local check; the
+// chip read runs in a one-shot task every WIFI_PS_CHECK_MS). Any task.
+void     wifiPowerSaveEnforce();
+void     wifiPowerSaveLogBoot();        // one "[WIFI] PS: none" line, setup()
+uint32_t wifiPowerSaveFixes();          // times power save was found on and reset (telemetry)
+// Restart the panel the way Settings > General > Restart does (quiesce, backlight
+// off, flush). LVGL task. src/screens/ui_sidebar.cpp.
+void uiRestartNow(const char* why);
 // Written by touchSamplerTask (core 0), read/written by checkAutoDim() on
 // mainAppTask (core 1). volatile so core 1 cannot hold a stale cached value and
 // re-dim the screen under the user's finger immediately after a wake.

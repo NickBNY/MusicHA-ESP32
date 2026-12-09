@@ -436,6 +436,7 @@ void setup() {
 
     // Initialize preferences with debug logging
     wifiPrefs.begin(NVS_NAMESPACE, false);
+    wifiCredsRecover();   // finish or undo a credential write that power loss cut short
     String ssid = wifiPrefs.getString(NVS_KEY_SSID, DEFAULT_WIFI_SSID);
     String pass = wifiPrefs.getString(NVS_KEY_PASSWORD, DEFAULT_WIFI_PASSWORD);
 
@@ -577,6 +578,7 @@ void setup() {
             Serial.println("\n[WIFI] Not configured - set up Wi-Fi from settings");
     }
 
+    wifiPowerSaveLogBoot();   // one line: "[WIFI] PS: none", read back from the driver
     // === Memory map logged once at boot (post-WiFi, pre-LVGL) ===
     // Used to diagnose DMA depletion: compare to runtime [ART/*/MEM] logs.
     // DMA SRAM is the crash-critical pool — WiFi/TCP/JPEG all draw from it.
@@ -775,6 +777,7 @@ void setup() {
                 bootScreenStatus(ota_msg);
                 WiFi.disconnect();
                 vTaskDelay(pdMS_TO_TICKS(WIFI_INIT_DELAY_MS));
+                WiFi.setSleep(false);   // never Wi-Fi power save
                 WiFi.begin(ssid.c_str(), pass.c_str());
             }
         }
@@ -897,22 +900,16 @@ void checkWiFiReconnect() {
 
     if (WiFi.status() != WL_CONNECTED) {
         Serial.println("[WIFI] Connection lost, attempting reconnect...");
+        WiFi.setSleep(false);   // never Wi-Fi power save
         WiFi.reconnect();
         return;
     }
 
     // Issue #85: a flaky radio can associate AFTER the WiFi-setup dialog's connect loop
-    // has timed out, so the dialog's "save on WL_CONNECTED" never fired and the creds were
-    // lost on reboot. Now that the link is genuinely up, persist any pending creds. We only
-    // ever reach here when truly connected, so a wrong password is never persisted.
-    // Runs on mainAppTask (SRAM stack) → NVS-write-safe.
-    if (wifi_creds_need_save && pending_wifi_ssid.length() > 0) {
-        wifiPrefs.putString(NVS_KEY_SSID, pending_wifi_ssid);
-        wifiPrefs.putString(NVS_KEY_PASSWORD, pending_wifi_pass);
-        wifi_creds_need_save = false;
-        Serial.println("[WIFI] Pending credentials persisted after async connect (issue #85)");
-    }
-
+    // has timed out. Persist the entered pair now that the link is up, but only when the
+    // link is up on THAT SSID (a different saved network reconnecting must never write
+    // it over the saved pair). Runs on mainAppTask (SRAM stack): NVS-write-safe.
+    wifiCredsPersistPendingIfDue();
     if (!sonos_started && !deferred_discovery_running &&
         (deferred_failures == 0 || sonos_sync::due(millis(), deferred_next_try_ms))) {
         // WiFi connected but Sonos not yet started (WiFi was down at boot).
@@ -1127,6 +1124,7 @@ static bool wifiBeginSaved(uint32_t timeoutMs) {
     String pass = prefs.getString(NVS_KEY_PASSWORD, "");
     prefs.end();
     Serial.printf("[MAIN] Reconnecting WiFi to '%s'\n", ssid.c_str());
+    WiFi.setSleep(false);   // never Wi-Fi power save
     WiFi.begin(ssid.c_str(), pass.c_str());
     // Keep UI responsive during reconnect, pump LVGL in 5ms ticks.
     // Retry WiFi.begin() at 15s: mesh routers (ORBI95 etc.) sometimes miss the
@@ -1184,6 +1182,7 @@ bool wifiFullCycle() {
 // Supervisor rung: ask the driver to rejoin without stopping the radio.
 void wifiSoftReconnect() {
     if (wifi_user_op_in_progress) return;   // a user scan or connect is in flight
+    WiFi.setSleep(false);   // never Wi-Fi power save
     WiFi.reconnect();
 }
 // Main application task — runs all LVGL and UI logic with a 16KB internal SRAM stack.

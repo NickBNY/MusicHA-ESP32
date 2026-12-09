@@ -765,4 +765,18 @@
 #define WATCHDOG_TIMEOUT_SEC    30          // Watchdog timeout (device reboots if stuck)
 #define HEAP_LOG_INTERVAL_MS    60000       // Log heap status every 60 seconds
 
+// =============================================================================
+// WI-FI CREDENTIALS, ONE-BUTTON RECONNECT, RESTART SHEET (appended; see
+// include/wifi_creds_logic.h). The pair lives in NVS_KEY_SSID/NVS_KEY_PASSWORD;
+// the previous known-good pair and an integrity word sit beside it. Only
+// "Forget this network" removes any of them. Keys are <= 15 chars.
+// =============================================================================
+#define NVS_KEY_SSID_BAK        "ssid_bak"
+#define NVS_KEY_PASSWORD_BAK    "pass_bak"
+#define NVS_KEY_CRED_CHECK      "cred_ck"
+#define WIFI_RECONNECT_COOLDOWN_MS  5000UL    // between two one-button reconnects
+#define WIFI_RECONNECT_TIMEOUT_MS   30000UL   // association wait of one reconnect
+#define WIFI_RECONNECT_ART_WAIT_MS  8000UL    // wait for a running art download first
+#define WIFI_PS_CHECK_MS            120000UL  // supervisor re-reads the chip's power-save mode
+#define RESTART_SHEET_MS            5000      // settings rail Restart sheet: second tap window
 #endif // CONFIG_H

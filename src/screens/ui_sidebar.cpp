@@ -32,14 +32,110 @@
 #include "ui_settings_card.h"
 #include "ui_idle.h"
 #include "ui_text_cache.h"
+#include "reboot_log.h"
+#include "display_driver.h"
+#include "recents.h"
 
 // ── Frame geometry, 800x480 design space ────────────────────────────────────
 #define SB_RAIL_W     216
 #define SB_DOCK_H     (480 - SETTINGS_CONTENT_H)   // 56
-#define SB_ITEM_H     42
+#define SB_ITEM_H     38     // 42 before the Restart button took the rail's foot
 #define SB_ITEM_GAP   1
 #define SB_ITEM_TOP   66
 
+// Restart button at the foot of the rail: 8 items end at y = 66 + 8 * 39 = 378.
+#define SB_RESTART_Y  384
+#define SB_RESTART_H  34
+// ── Restart (shared by the rail sheet and Settings > General > Restart) ─────
+// The quiesce is the one the OTA path uses: a task caught mid-SDIO leaves the C6 in
+// a state the next boot has to recover from. The backlight goes off BEFORE the
+// reset: between esp_restart() and the boot screen's first paint the LCD sits in its
+// power-on state, which is a flat blue field. LVGL task only. Never returns.
+void uiRestartNow(const char* why) {
+    Serial.printf("[MAIN] Restart requested from Settings (%s)\n", why ? why : "?");
+    // NVS: every write path commits per call (Preferences), so nothing is half-written.
+    // recentsTick() pushes the recents ring if its write gap allows; the last source
+    // is saved by mainAppTask itself, which is this task.
+    recentsTick();
+    rebootNoteCause(reboot_log::CAUSE_USER);
+    sonos.suspendTasks();
+    display_set_brightness(0);
+    vTaskDelay(pdMS_TO_TICKS(150));
+    ESP.restart();
+}
+// ── Restart sheet: first tap on the rail's Restart opens it, second tap restarts ──
+static lv_obj_t*   s_rs_sheet = nullptr;
+static lv_timer_t* s_rs_timer = nullptr;
+static void restartSheetClose() {
+    if (s_rs_timer) { lv_timer_delete(s_rs_timer); s_rs_timer = nullptr; }
+    if (s_rs_sheet) { lv_obj_delete(s_rs_sheet); s_rs_sheet = nullptr; }
+}
+static void restartSheetOpen() {
+    if (s_rs_sheet) return;
+    s_rs_sheet = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_rs_sheet);
+    lv_obj_set_size(s_rs_sheet, lv_pct(100), lv_pct(100));
+    lv_obj_set_style_bg_color(s_rs_sheet, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_rs_sheet, LV_OPA_60, 0);
+    lv_obj_add_flag(s_rs_sheet, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_rs_sheet, [](lv_event_t*) { restartSheetClose(); }, LV_EVENT_CLICKED, NULL);
+    lv_obj_t* card = lv_obj_create(s_rs_sheet);
+    lv_obj_set_size(card, SX(360), SY(210));
+    lv_obj_center(card);
+    lv_obj_set_style_bg_color(card, AMB_CARD, 0);
+    lv_obj_set_style_border_width(card, 1, 0);
+    lv_obj_set_style_border_color(card, AMB_BORDER, 0);
+    lv_obj_set_style_radius(card, 16, 0);
+    lv_obj_set_style_pad_all(card, SMIN(12), 0);
+    lv_obj_set_scrollable(card, false);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);       // a tap on the card is not "outside"
+    lv_obj_t* t = lv_label_create(card);
+    lv_label_set_text(t, "Restart now?");
+    lv_obj_set_style_text_font(t, &font_text_20, 0);
+    lv_obj_set_style_text_color(t, AMB_TEXT, 0);
+    lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_t* sub = lv_label_create(card);
+    lv_label_set_text(sub, "Tap again within 5 s. Wi-Fi and speakers reconnect by themselves.");
+    lv_obj_set_width(sub, lv_pct(100));
+    lv_label_set_long_mode(sub, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(sub, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(sub, &font_text_14, 0);
+    lv_obj_set_style_text_color(sub, AMB_TEXT2, 0);
+    lv_obj_align(sub, LV_ALIGN_TOP_MID, 0, SY(32));
+    lv_obj_t* go = lv_button_create(card);
+    lv_obj_set_size(go, SX(300), SY(64));
+    lv_obj_align(go, LV_ALIGN_BOTTOM_MID, 0, -SY(34));
+    lv_obj_set_style_bg_color(go, AMB_ACCENT, 0);
+    lv_obj_set_style_radius(go, 16, 0);
+    lv_obj_set_style_shadow_width(go, 0, 0);
+    lv_obj_t* gl = lv_label_create(go);
+    lv_label_set_text(gl, "Restart");
+    lv_obj_set_style_text_font(gl, &font_text_20, 0);
+    lv_obj_set_style_text_color(gl, AMB_ON_ACCENT, 0);
+    lv_obj_center(gl);
+    lv_obj_add_event_cb(go, [](lv_event_t* e) {
+        lv_obj_t* b = (lv_obj_t*)lv_event_get_target(e);
+        lv_obj_t* l = lv_obj_get_child(b, 0);
+        if (l) lv_label_set_text(l, "Restarting...");
+        lv_refr_now(NULL);                 // paint it before the screen goes dark
+        uiRestartNow("rail");
+    }, LV_EVENT_CLICKED, NULL);
+    lv_obj_t* cancel = lv_button_create(card);
+    lv_obj_set_size(cancel, SX(120), SY(30));
+    lv_obj_align(cancel, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_bg_opa(cancel, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_shadow_width(cancel, 0, 0);
+    lv_obj_t* cl = lv_label_create(cancel);
+    lv_label_set_text(cl, "Cancel");
+    lv_obj_set_style_text_font(cl, &font_text_14, 0);
+    lv_obj_set_style_text_color(cl, AMB_TEXT3, 0);
+    lv_obj_center(cl);
+    lv_obj_add_event_cb(cancel, [](lv_event_t*) { restartSheetClose(); }, LV_EVENT_CLICKED, NULL);
+    // Not confirmed in time: the sheet goes away on its own.
+    s_rs_timer = lv_timer_create([](lv_timer_t*) { s_rs_timer = nullptr; restartSheetClose(); },
+                                 RESTART_SHEET_MS, NULL);
+    lv_timer_set_repeat_count(s_rs_timer, 1);
+}
 // ── Dock registry ───────────────────────────────────────────────────────────
 // One dock is built per settings screen (there are eight), but only the one on
 // the active screen is worth refreshing. A single shared timer walks the list
@@ -404,6 +500,29 @@ lv_obj_t* createSettingsSidebar(lv_obj_t* screen, int activeIdx) {
         y += SB_ITEM_H + SB_ITEM_GAP;
     }
 
+    // Restart: on every settings page, one tap for the sheet, a second one restarts.
+    {
+        lv_obj_t* rb = lv_button_create(sidebar);
+        lv_obj_set_size(rb, SX(SB_RAIL_W - 16), SY(SB_RESTART_H));
+        lv_obj_set_pos(rb, SX(8), SY(SB_RESTART_Y));
+        lv_obj_set_style_bg_color(rb, AMB_RAISED, 0);
+        lv_obj_set_style_bg_color(rb, AMB_CARD, LV_STATE_PRESSED);
+        lv_obj_set_style_border_width(rb, 1, 0);
+        lv_obj_set_style_border_color(rb, AMB_BORDER, 0);
+        lv_obj_set_style_radius(rb, 9, 0);
+        lv_obj_set_style_shadow_width(rb, 0, 0);
+        lv_obj_t* ri = lv_label_create(rb);
+        lv_label_set_text(ri, AMB_IC_REFRESH);
+        lv_obj_set_style_text_font(ri, &font_icon_16, 0);
+        lv_obj_set_style_text_color(ri, AMB_ACCENT, 0);
+        lv_obj_align(ri, LV_ALIGN_LEFT_MID, SX(4), 0);
+        lv_obj_t* rl = lv_label_create(rb);
+        lv_label_set_text(rl, "Restart");
+        lv_obj_set_style_text_font(rl, &font_text_14, 0);
+        lv_obj_set_style_text_color(rl, AMB_TEXT2, 0);
+        lv_obj_align(rl, LV_ALIGN_LEFT_MID, SX(30), 0);
+        lv_obj_add_event_cb(rb, [](lv_event_t*) { restartSheetOpen(); }, LV_EVENT_CLICKED, NULL);
+    }
     // ========== RIGHT CONTENT AREA ==========
     lv_obj_t* content = lv_obj_create(screen);
     lv_obj_set_size(content, SX(800 - SB_RAIL_W), SY(SETTINGS_CONTENT_H));
