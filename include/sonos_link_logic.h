@@ -90,6 +90,7 @@ struct Monitor {
     uint32_t wifiSettleUntilMs = 0;      // 0 = no settle window
     bool     recoveredPending = false;
     bool     recoveredWasLost = false;
+    uint32_t recoveredAfterMs = 0;       // length of the outage that just ended, first failure to answer
     uint32_t ignored = 0;                // failures not counted (radio busy, Wi-Fi settling)
     int      lastCode = 0;
 
@@ -116,6 +117,7 @@ struct Monitor {
         if (cur == RECONNECTING || cur == LOST) {
             recoveredPending = true;
             recoveredWasLost = (cur == LOST);
+            recoveredAfterMs = firstFailMs ? (uint32_t)(now - firstFailMs) : 0;
         }
         clearStreak();
         cur = OK;

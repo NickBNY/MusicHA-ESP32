@@ -5,6 +5,7 @@
 
 #include "sonos_controller.h"
 #include "sonos_events_config.h"
+#include "sonos_sync.h"
 #include "battery.h"
 #include "sleep_timer.h"      // format/parse under host test (test/test_sleep_timer)
 #include "sonos_topology.h"   // parser under host test (test/test_topology)
@@ -16,9 +17,11 @@
 #include "net_supervisor.h"
 #include "telemetry.h"
 #include <HTTPClient.h>
+#include <atomic>
 #include <esp_task_wdt.h>   // waitForQueueToFill() feeds the UI task watchdog
 #include "lvgl.h"
 #include "ui_common.h"
+#include "lyrics.h"
 #include <new>  // placement new for PSRAM device array
 #include "esp_memory_utils.h"  // esp_ptr_external_ram()
 // Note: #include <lwip/sockets.h> removed — SO_LINGER (CONFIG_LWIP_SO_LINGER) is NOT
@@ -224,6 +227,43 @@ void SonosController::selectDevice(int index) {
 }
 
 // ============================================================================
+// Link bookkeeping (sonos_link_logic.h)
+// ============================================================================
+static struct {
+    std::atomic<uint32_t> losses{0}, reconnects{0}, probes{0}, probe_fails{0}, resolves{0}, ignored{0};
+} g_link_stats;
+SonosLinkStats sonosLinkStats() {
+    return { g_link_stats.losses.load(), g_link_stats.reconnects.load(), g_link_stats.probes.load(),
+             g_link_stats.probe_fails.load(), g_link_stats.resolves.load(), g_link_stats.ignored.load() };
+}
+static const char* linkStateName(sonos_link::State s) {
+    switch (s) {
+        case sonos_link::OK:           return "OK";
+        case sonos_link::SLOW:         return "SLOW";
+        case sonos_link::RECONNECTING: return "RECONNECTING";
+        default:                       return "LOST";
+    }
+}
+// Called after every Monitor update: counts ignored failures, flips `connected` only on LOST,
+// and prints one [LINK] line per state change.
+static void linkNoteChange(SonosDevice* dev, sonos_link::State before, uint32_t ignoredBefore,
+                           uint32_t now, int code) {
+    const uint32_t ig = dev->link.ignored - ignoredBefore;
+    if (ig) g_link_stats.ignored.fetch_add(ig);
+    const sonos_link::State after = dev->link.state();
+    if (after == before) return;
+    if (after == sonos_link::LOST) {
+        g_link_stats.losses.fetch_add(1);
+        if (dev->connected) Serial.println("[SONOS] Device disconnected (link lost)");
+        dev->connected = false;
+    }
+    const char* probe = dev->link.probeFailedSinceFirstFail ? "fail" : (dev->link.lastProbeMs ? "ok" : "none");
+    Serial.printf("[LINK] %s %s->%s fails=%u span=%u code=%d probe=%s ignored=%u\n",
+                  dev->ip.toString().c_str(), linkStateName(before), linkStateName(after),
+                  (unsigned)dev->link.streak, (unsigned)dev->link.spanMs(now), code, probe,
+                  (unsigned)dev->link.ignored);
+}
+// ============================================================================
 // SOAP Request - Faster timeout
 // ============================================================================
 String SonosController::sendSOAP(const char* service, const char* action, const char* args) {
@@ -260,6 +300,15 @@ String SonosController::sendSOAP(SonosDevice* dev, const char* service, const ch
         return "";
     }
 
+    // Background gate: the polling task honours the per-speaker back-off, so a speaker that
+    // is not answering is asked 1, 2, 4 ... 30 s apart instead of every cycle. Nothing is sent
+    // and no cooldown is taken; callers see SOAP_NOT_SENT and leave errorCount alone.
+    if (pollingTaskHandle && xTaskGetCurrentTaskHandle() == pollingTaskHandle &&
+        !dev->link.attemptAllowed(millis(), true)) {
+        last_soap_http_code = SOAP_NOT_SENT;
+        if (out_code) *out_code = SOAP_NOT_SENT;
+        return "";
+    }
     // PRE-WAIT: general 200ms cooldown only. SOAP is plain HTTP — it does NOT need the
     // HTTPS cooldown (SDIO_HTTPS_COOLDOWN_MS = 3s). That cooldown was preventing SOAPs
     // from firing for 3s after every lyrics fetch → SDIO DMA idled → pkt_rxbuff :928
@@ -389,13 +438,22 @@ String SonosController::sendSOAP(SonosDevice* dev, const char* service, const ch
     // note on last_soap_http_code in the header.
     if (out_code) *out_code = code;
     String response = "";  // Keep String for return value (used by callers)
-
+    // Link monitor (sonos_link_logic.h): any HTTP answer is contact, a lone transport
+    // failure is only "slow", and `connected` drops only when the monitor says LOST
+    // (3+ failures over 12+ s and a failed device_description probe).
+    sonos_link::ResultCtx lctx;
+    lctx.wifiUp = (WiFi.status() == WL_CONNECTED);
+    lctx.radioBusyElsewhere = art_download_in_progress || clock_photo_in_progress || lyrics_fetching;
+    const sonos_link::State lBefore = dev->link.state();
+    const uint32_t lIgnored = dev->link.ignored;
+    const uint32_t lNow = millis();
     if (code == 200) {
         response = netBodyBounded(http, NET_BODY_BUDGET_MS, NET_BODY_STALL_MS, NET_BODY_MAX_BYTES);
         if (dev == getCurrentDevice()) last_soap_ok_ms = millis() | 1;
         dev->lastOkMs = millis() | 1;
         dev->errorCount = 0;
         dev->connected = true;
+        dev->link.onResult(lNow, code, lctx);
     } else if (code == 500) {
         // Sonos returns 500 during source transitions (e.g. radio switching)
         // This is transient - don't count as error.
@@ -404,6 +462,8 @@ String SonosController::sendSOAP(SonosDevice* dev, const char* service, const ch
         (void)netBodyBounded(http, NET_BODY_BUDGET_MS, NET_BODY_STALL_MS, NET_BODY_MAX_BYTES);
         if (dev == getCurrentDevice()) last_soap_ok_ms = millis() | 1;  // the speaker answered
         dev->lastOkMs = millis() | 1;
+        dev->link.onResult(lNow, code, lctx);
+        if (dev->link.recoveredPending) { dev->errorCount = 0; dev->connected = true; }
         last_transient_500_ms = millis();  // arm 3s storm gate in art task pre-wait (unthrottled)
         // Throttle logging to avoid spam (only log first 500 in a burst)
         static unsigned long last_500_log = 0;
@@ -417,33 +477,17 @@ String SonosController::sendSOAP(SonosDevice* dev, const char* service, const ch
         }
     } else {
         Serial.printf("[SOAP] HTTP error %d for %s.%s\n", code, service, action);
-        dev->lastFailMs = millis() | 1;   // evidence for the link-down rule (transport_link_logic.h)
-        dev->errorCount++;
-        // Only disconnect after multiple consecutive errors
-        // This handles temporary network issues during source changes
-        if (code == -1) {
-            // Connection refused - immediate disconnect
-            if (dev->connected) {
-                Serial.printf("[SONOS] Device disconnected (connection refused)\n");
-            }
-            dev->connected = false;
-            dev->errorCount = 10;
-        } else if (code == -11) {
-            // Timeout - might be temporary (source change), need 3 consecutive timeouts
-            if (dev->errorCount >= 3) {
-                if (dev->connected) {
-                    Serial.printf("[SONOS] Device disconnected (repeated timeouts)\n");
-                }
-                dev->connected = false;
-            }
-        } else if (dev->errorCount > 5) {
-            if (dev->connected) {
-                Serial.println("[SONOS] Device disconnected (too many errors)");
-            }
-            dev->connected = false;
+        dev->link.onResult(lNow, code, lctx);
+        if (sonos_link::classify(code) == sonos_link::TRANSPORT_FAIL) {
+            dev->lastFailMs = millis() | 1;   // evidence for the link-down rule (transport_link_logic.h)
+            dev->errorCount++;
+        } else if (code > 0 && dev->link.recoveredPending) {
+            dev->connected = true;   // an HTTP answer after LOST: the speaker is back
         }
+        // A positive code (403, 503, ...) is an answer: contact is stamped by the monitor and
+        // errorCount is left alone. A local error (-8) says nothing about the speaker.
     }
-
+    linkNoteChange(dev, lBefore, lIgnored, lNow, code);
     // Passive close: wait up to 100ms for server's FIN to arrive.
     // With Connection:close header, Sonos sends FIN immediately after response body.
     // stream->connected() = false once lwIP receives FIN → we're in CLOSE_WAIT.
@@ -490,6 +534,51 @@ String SonosController::sendSOAP(SonosDevice* dev, const char* service, const ch
     xSemaphoreGive(network_mutex);
 
     return response;
+}
+// One GET of the device description (a different endpoint than SOAP). Same envelope as
+// sendSOAP: cooldown before and after taking network_mutex, bounded body, passive-close
+// wait, last_network_end_ms stamp. Result goes to dev->link.onProbe(). Polling task.
+bool SonosController::probeSpeaker(SonosDevice* dev) {
+    if (!dev) return false;
+    if (last_network_end_ms > 0) {
+        unsigned long elapsed = millis() - last_network_end_ms;
+        if (elapsed < SDIO_GENERAL_COOLDOWN_MS) vTaskDelay(pdMS_TO_TICKS(SDIO_GENERAL_COOLDOWN_MS - elapsed));
+    }
+    if (!xSemaphoreTake(network_mutex, pdMS_TO_TICKS(NETWORK_MUTEX_TIMEOUT_MS))) return false;  // nothing sent
+    {
+        unsigned long elapsed = millis() - last_network_end_ms;
+        if (last_network_end_ms > 0 && elapsed < SDIO_GENERAL_COOLDOWN_MS) {
+            vTaskDelay(pdMS_TO_TICKS(SDIO_GENERAL_COOLDOWN_MS - elapsed));
+        }
+    }
+    char url[64];
+    snprintf(url, sizeof(url), "http://%s:1400/xml/device_description.xml", dev->ip.toString().c_str());
+    HTTPClient http;
+    http.begin(url);
+    http.setTimeout(2500);
+    http.addHeader("Connection", "close");
+    const int code = http.GET();
+    if (code > 0) {
+        (void)netBodyBounded(http, NET_BODY_BUDGET_MS, NET_BODY_STALL_MS, NET_BODY_MAX_BYTES);
+        if (WiFiClient* st = http.getStreamPtr()) {
+            for (int i = 0; i < 100 && st->connected(); i++) vTaskDelay(pdMS_TO_TICKS(1));
+        }
+    }
+    http.end();
+    vTaskDelay(pdMS_TO_TICKS(1));
+    last_network_end_ms = millis();
+    xSemaphoreGive(network_mutex);
+    const bool answered = code > 0;
+    const sonos_link::State before = dev->link.state();
+    const uint32_t ignoredBefore = dev->link.ignored;
+    const uint32_t now = millis();
+    dev->link.onProbe(now, answered);
+    if (answered && before == sonos_link::LOST) { dev->errorCount = 0; dev->connected = true; }
+    g_link_stats.probes.fetch_add(1);
+    if (!answered) g_link_stats.probe_fails.fetch_add(1);
+    Serial.printf("[LINK] probe %s code=%d\n", dev->ip.toString().c_str(), code);
+    linkNoteChange(dev, before, ignoredBefore, now, code);
+    return answered;
 }
 
 // ============================================================================
@@ -2596,7 +2685,6 @@ static poll_policy::Inputs pollInputs(SonosController* ctrl, SonosDevice* dev) {
 void SonosController::pollingTaskFunction(void* param) {
     SonosController* ctrl = (SonosController*)param;
     uint32_t tick = 0;
-    uint32_t reconnectTick = 0;
 
     Serial.printf("[SONOS] Polling task started\n");
 
@@ -2626,23 +2714,69 @@ void SonosController::pollingTaskFunction(void* param) {
             SonosDevice* tgt = ctrl->transportTarget();
             if (tgt && ctrl->devices) ctrl->transportTargetIdx = (int)(tgt - ctrl->devices);
         }
-        // Auto-reconnect when disconnected
-        if (dev && !dev->connected) {
-            reconnectTick++;
-            // Try to reconnect every 2 seconds (7 * 300ms)
-            if (reconnectTick % 7 == 0) {
-                Serial.println("[SONOS] Attempting to reconnect...");
-                dev->errorCount = 0;  // Reset error count
-                ctrl->updateTrackInfo();  // Try to fetch data
-                if (dev->connected) {
-                    Serial.println("[SONOS] Reconnected successfully!");
-                    ctrl->updateQueue();  // Refresh queue on reconnect
-                }
+        // ── Link recovery (sonos_link_logic.h) ───────────────────────────────────
+        // Gated on the transport target's monitor (the coordinator, where failures are
+        // recorded), not on the selected speaker. Retries follow the 1, 2, 4, 8, 15, 30 s
+        // back-off (sendSOAP refuses early polling-task calls), not a fixed 2 s hammer.
+        // No NVS and no LVGL calls here: this task's stack is in PSRAM.
+        {
+            static int s_wifiPrev = -1;
+            const int wifiNow = (WiFi.status() == WL_CONNECTED) ? 1 : 0;
+            if (s_wifiPrev < 0) s_wifiPrev = wifiNow;
+            if (wifiNow && !s_wifiPrev && ctrl->devices) {
+                // Mid-run Wi-Fi reconnect: failures in the first WIFI_SETTLE_MS are not counted.
+                const uint32_t t = millis();
+                for (int i = 0; i < ctrl->deviceCount && i < MAX_SONOS_DEVICES; i++)
+                    ctrl->devices[i].link.onWifiUp(t);
             }
-        } else {
-            reconnectTick = 0;
+            s_wifiPrev = wifiNow;
+            SonosDevice* lk = ctrl->transportTarget();
+            if (!lk) lk = dev;
+            if (lk) {
+                bool wasLost = false;
+                if (lk->link.takeRecovered(&wasLost)) {
+                    g_link_stats.reconnects.fetch_add(1);
+                    Serial.printf("[LINK] recovered after %u ms\n", (unsigned)lk->link.recoveredAfterMs);
+                    ctrl->pollNudge();
+                    ctrl->requestVolumeRefresh();
+                    if (wasLost) ctrl->updateQueue();
+                    sonosEventsResync(SEV_RESYNC_OTHER);
+                }
+                // Independent probe of a different endpoint once the failures are corroborated
+                // (2+ failures over 6+ s, 10 s apart), never while another transfer has the radio.
+                if (lk->link.probeDue(millis()) && !art_download_in_progress &&
+                    !clock_photo_in_progress && !lyrics_fetching) {
+                    if (!ctrl->probeSpeaker(lk) && lk->link.resolveDue(millis())) {
+                        // Topology through the other members, then SSDP, then a scan: runs on
+                        // the internal-stack SpkSync task, which may write NVS.
+                        g_link_stats.resolves.fetch_add(1);
+                        Serial.println("[LINK] probe failed - asking other speakers for the topology");
+                        sonosSyncRequestUrgentRefresh();
+                    }
+                }
+                const sonos_link::State ls = lk->link.state();
+                const bool linkBad = (ls == sonos_link::RECONNECTING || ls == sonos_link::LOST);
+                if (linkBad && !lk->link.attemptAllowed(millis(), true)) {
+                    vTaskDelay(pdMS_TO_TICKS(POLL_BASE_INTERVAL_MS));   // not due yet
+                    continue;
+                }
+                if (dev && !dev->connected) {
+                    // Not connected: the retry is one GetPositionInfo/GetTransportInfo pass.
+                    // When the link is OK (first contact after boot) at most every 2 s.
+                    static uint32_t s_nextIdleRetry = 0;
+                    const uint32_t nowR = millis();
+                    if (!linkBad && s_nextIdleRetry && (int32_t)(nowR - s_nextIdleRetry) < 0) {
+                        vTaskDelay(pdMS_TO_TICKS(POLL_BASE_INTERVAL_MS));
+                        continue;
+                    }
+                    s_nextIdleRetry = (nowR + 2000) | 1;
+                    Serial.println("[SONOS] Attempting to reconnect...");
+                    ctrl->updateTrackInfo();
+                    if (dev->connected) Serial.println("[SONOS] Reconnected successfully!");
+                }
+                // Connected but RECONNECTING: the normal cycle below is the retry.
+            }
         }
-
         // Idle back-off (include/poll_policy.h): only when nothing is playing, the panel
         // is dimmed or on the clock screen, and no command or wake for ACTIVITY_GRACE_MS.
         // Otherwise every path below is the pre-existing one.

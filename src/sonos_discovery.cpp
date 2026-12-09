@@ -184,6 +184,7 @@ int SonosController::discoverDevices(bool background) {
                         devices[deviceCount].repeatMode = "NONE";
                         devices[deviceCount].connected = false;
                         devices[deviceCount].errorCount = 0;
+                        devices[deviceCount].link = sonos_link::Monitor();
                         devices[deviceCount].currentTrackNumber = 0;
                         devices[deviceCount].totalTracks = 0;
                         devices[deviceCount].queueSize = 0;
@@ -809,18 +810,37 @@ bool SonosController::tryLoadCachedDevice() {
         return false;
     }
 
-    // Quick HTTP check to verify device is reachable (with short timeout)
-    HTTPClient http;
+    // Right after a Wi-Fi join the address and gateway can still be unset or the ARP entry
+    // missing, so the first GET fails although the speaker is fine. Wait (bounded) for
+    // both, then try up to three times with growing pauses before giving up.
+    for (int w = 0; w < 30 && WiFi.status() == WL_CONNECTED &&
+                    (WiFi.localIP() == IPAddress() || WiFi.gatewayIP() == IPAddress()); w++) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
     char url[128];
     snprintf(url, sizeof(url), "http://%s:1400/xml/device_description.xml", cachedIP.c_str());
-
-    http.begin(url);
-    http.setTimeout(5000);  // 5s timeout - speaker may take a few seconds to respond after WiFi join
-
     Serial.printf("[SONOS] Verifying cached device is reachable at %s...\n", cachedIP.c_str());
-    int code = http.GET();
-    http.end();
-
+    int code = -1;
+    int attempts = 0;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        if (attempt > 0) {
+            if (WiFi.status() != WL_CONNECTED) break;
+            vTaskDelay(pdMS_TO_TICKS(sonos_link::settleDelayMs(attempt - 1)));
+        }
+        HTTPClient http;
+        http.begin(url);
+        http.setTimeout(5000);  // 5s timeout - speaker may take a few seconds to respond after WiFi join
+        code = http.GET();
+        http.end();
+        attempts++;
+        if (code == 200) break;
+    }
+    if (code == 200) {
+        Serial.printf("[SONOS] cached speaker answered on attempt %d\n", attempts);
+        if (attempts > 1) Serial.println("[LINK] post-join retry saved a scan");
+    } else {
+        Serial.printf("[SONOS] cached speaker silent after %d attempts\n", attempts);
+    }
     if (code != 200) {
         Serial.println("========================================");
         Serial.printf("[SONOS] Cached device '%s' unreachable (HTTP %d)\n", cachedRoom.c_str(), code);
@@ -843,6 +863,7 @@ bool SonosController::tryLoadCachedDevice() {
     devices[0].repeatMode = "NONE";
     devices[0].connected = false;
     devices[0].errorCount = 0;
+    devices[0].link = sonos_link::Monitor();
     devices[0].currentTrackNumber = 0;
     devices[0].totalTracks = 0;
     devices[0].queueSize = 0;
@@ -924,6 +945,7 @@ static void resetDeviceSlot(SonosDevice& d, const IPAddress& ip,
     d.lineInKnown = false;
     d.connected = false;
     d.errorCount = 0;
+    d.link = sonos_link::Monitor();
     d.currentTrackNumber = 0;
     d.totalTracks = 0;
     d.queueSize = 0;
@@ -1084,14 +1106,23 @@ int SonosController::refreshSpeakersFromTopology() {
     if (!devices || deviceCount <= 0) return -1;
     if (!tryBeginScan()) return -1;
 
-    // The selected speaker first (it is the one known to be awake), then up to two
-    // others: one switched-off speaker must not send us to SSDP.
+    // The selected speaker first while its link is healthy, then up to two others:
+    // one switched-off speaker must not send us to SSDP. When the selected speaker's
+    // link is suspect, healthy members go first and it goes last
+    // (sonos_link::orderForResolve); the three-try limit stays.
     int order[3];
     int tries = 0;
     const int cur = currentDeviceIndex;
-    if (cur >= 0 && cur < deviceCount) order[tries++] = cur;
-    for (int i = 0; i < deviceCount && tries < 3; i++) if (i != cur) order[tries++] = i;
-
+    {
+        sonos_link::State st[MAX_SONOS_DEVICES];
+        int all[MAX_SONOS_DEVICES];
+        const int n = deviceCount < MAX_SONOS_DEVICES ? deviceCount : MAX_SONOS_DEVICES;
+        for (int i = 0; i < n; i++) st[i] = devices[i].link.state();
+        const bool suspect = cur >= 0 && cur < n && st[cur] != sonos_link::OK;
+        if (cur >= 0 && cur < n && !suspect) order[tries++] = cur;
+        const int k = sonos_link::orderForResolve(st, n, suspect ? cur : -1, all);
+        for (int i = 0; i < k && tries < 3; i++) if (all[i] != cur || suspect) order[tries++] = all[i];
+    }
     int result = -1;
     for (int t = 0; t < tries && result < 0; t++) {
         String resp = sendSOAP(&devices[order[t]], "ZoneGroupTopology", "GetZoneGroupState", "");
@@ -1127,6 +1158,7 @@ int SonosController::refreshSpeakersViaProbe() {
             target = &devices[deviceCount];
             target->ip = found[f];
             target->errorCount = 0;
+            target->link = sonos_link::Monitor();
             target->connected = false;
         }
         if (!target) continue;
@@ -1236,7 +1268,7 @@ int SonosController::applySpeakerTopology(String& resp) {
         int found = -1;
         for (int i = 0; i < deviceCount; i++) if (uuidEquals(devices[i].rinconID, uuid)) { found = i; break; }
         if (found >= 0) {
-            if (haveIp && !(devices[found].ip == ip)) { devices[found].ip = ip; devices[found].errorCount = 0; moved++; if (found == currentDeviceIndex) selectedMoved = true; }
+            if (haveIp && !(devices[found].ip == ip)) { devices[found].ip = ip; devices[found].errorCount = 0; devices[found].link.onIpChanged(millis()); moved++; if (found == currentDeviceIndex) selectedMoved = true; }
             if (name.length() && devices[found].roomName != name) { devices[found].roomName = name; renamed++; }
         } else if (deviceCount < MAX_SONOS_DEVICES && haveIp) {
             resetDeviceSlot(devices[deviceCount], ip, name.length() ? name : ip.toString(), uuid);

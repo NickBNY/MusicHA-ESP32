@@ -12,6 +12,7 @@
 #include "freertos/semphr.h"
 #include "sonos_volume_logic.h"
 #include "transport_link_logic.h"
+#include "sonos_link_logic.h"
 #include "sonos_events.h"
 #include "lazy_array.h"
 
@@ -141,6 +142,9 @@ struct SonosDevice {
     bool connected;
     uint32_t lastUpdateTime;
     uint32_t errorCount;
+    // Corroborated link health (slow / reconnecting / lost), see sonos_link_logic.h.
+    // Written in sendSOAP and the polling task; slots are reset where they are filled.
+    sonos_link::Monitor link;
 
     // Group info
     String groupCoordinatorUUID;  // RINCON ID of the group coordinator (empty if standalone)
@@ -484,6 +488,10 @@ public:
     // task. Call when a command is dequeued or the panel wakes. Task context only
     // (never from an ISR); safe when the polling task does not exist.
     void pollNudge();
+    // One GET of /xml/device_description.xml on port 1400 (a different endpoint than SOAP),
+    // inside the same network_mutex and cooldown envelope as sendSOAP. Feeds
+    // dev->link.onProbe(). True when the speaker answered with any HTTP code. Polling task.
+    bool probeSpeaker(SonosDevice* dev);
     // ── Link health and transport truth (include/transport_link_logic.h) ─────────
     // Lock-free snapshot for the UI: word reads of the transport target (the group
     // coordinator) and of the supervisor. Safe on the LVGL task every few hundred ms.
@@ -561,4 +569,14 @@ public:
     void resumeTasks();   // Recreate polling/network tasks after OTA (only on failure)
 };
 
+// Link counters since boot (see sonos_link_logic.h). Lock-free snapshot, any task.
+struct SonosLinkStats {
+    uint32_t losses;
+    uint32_t reconnects;
+    uint32_t probes;
+    uint32_t probe_fails;
+    uint32_t resolves;
+    uint32_t ignored;
+};
+SonosLinkStats sonosLinkStats();
 #endif // SONOS_CONTROLLER_H
