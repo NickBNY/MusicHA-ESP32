@@ -1090,7 +1090,7 @@ private:
     bool secure_;
     bool no_key_;
     CommandSink cmd_sink_;
-    ha_ctl::OptionList opts_[kSelectCount];
+    ha_ctl::OptionList opts_[kSelectCount] = {};
     const ha_ctl::OptionList* opt_src_[kSelectCount];
     uint8_t captured_;
     uint32_t refused_not_secure_;
